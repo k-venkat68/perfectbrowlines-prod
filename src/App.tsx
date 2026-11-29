@@ -122,7 +122,7 @@ export default function App() {
   const [weekVisits, setWeekVisits] = useState<VisitItem[]>([]);
   const [monthVisits, setMonthVisits] = useState<VisitItem[]>([]);
   const [analyticsVisits, setAnalyticsVisits] = useState<VisitItem[]>([]);
-  const [analyticsPeriod, setAnalyticsPeriod] = useState<'today' | 'last7' | 'month' | 'last30' | 'custom'>('month');
+  const [analyticsPeriod, setAnalyticsPeriod] = useState<'today' | 'last7' | 'month' | 'last30' | 'custom'>('today');
   const [analyticsLocation, setAnalyticsLocation] = useState<'all' | '0' | '1'>('all');
   const [customFrom, setCustomFrom] = useState(`${today.slice(0, 7)}-01`);
   const [customTo, setCustomTo] = useState(today);
@@ -205,6 +205,14 @@ export default function App() {
     const val = Math.round((Number(n) || 0) * 100) / 100;
     return settings.currency + val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   };
+
+  const visitCardFee = (visit: VisitItem): number => {
+    if (visit.pay !== 'card' && visit.pay !== 'credit') return 0;
+    const recordedFee = Number(visit.cardFee);
+    return Number.isFinite(recordedFee) && recordedFee > 0 ? recordedFee : CARD_FEE;
+  };
+  const visitCollectedTotal = (visit: VisitItem): number =>
+    (Number(visit.amount) || 0) + visitCardFee(visit) + (Number(visit.tip) || 0);
 
   const locName = (i: number): string => settings.locations[i] || (i === 1 ? 'Jackson' : 'Battle Creek');
   const servicePrice = (service: ShopSettings['services'][number], location: number): number =>
@@ -442,6 +450,8 @@ export default function App() {
     let cardFees = 0;
     let tipCash = 0;
     let tipCredit = 0;
+    let cashTotal = 0;
+    let creditTotal = 0;
     let waiting = 0;
     let cancelled = 0;
     let inService = 0;
@@ -455,7 +465,7 @@ export default function App() {
       else if (v.status === 'done') {
         countDone++;
         const a = Number(v.amount) || 0;
-        const fee = Number(v.cardFee) || 0;
+        const fee = visitCardFee(v);
         const t = Number(v.tip) || 0;
         sales += a;
         tips += t;
@@ -463,9 +473,11 @@ export default function App() {
         if (v.pay === 'cash') {
           cash += a;
           tipCash += t;
+          cashTotal += a + t;
         } else {
           credit += a + fee;
           tipCredit += t;
+          creditTotal += a + fee + t;
         }
         const emp = v.employee || 'Unassigned';
         if (!by[emp]) by[emp] = { n: 0, sales: 0, tips: 0 };
@@ -475,7 +487,23 @@ export default function App() {
       }
     });
 
-    return { n: countDone, sales, cash, credit, cardFees, tips, tipCash, tipCredit, waiting, inService, cancelled, by };
+    return {
+      n: countDone,
+      sales,
+      cash,
+      credit,
+      cardFees,
+      tips,
+      tipCash,
+      tipCredit,
+      cashTotal,
+      creditTotal,
+      collectedTotal: cashTotal + creditTotal,
+      waiting,
+      inService,
+      cancelled,
+      by
+    };
   };
 
   const reportStats = useMemo(() => computeStats(filteredReportVisits), [filteredReportVisits]);
@@ -857,12 +885,15 @@ export default function App() {
       `Total sales: ${money(st.sales)}`,
       `Cash sales: ${money(st.cash)}`,
       `Card sales: ${money(st.credit)}`,
+      `Cash total: ${money(st.cashTotal)}`,
+      `Credit total: ${money(st.creditTotal)}`,
+      `Total collected: ${money(st.collectedTotal)}`,
       `Card fees: ${money(st.cardFees)}`,
       `Tips: ${money(st.tips)} (cash ${money(st.tipCash)}, card ${money(st.tipCredit)})`,
       ...Object.keys(st.by).map(k => `  ${k}: ${st.by[k].n} clients, ${money(st.by[k].sales)}, tips ${money(st.by[k].tips)}`),
       'Client records:',
       ...filteredReportVisits.map(visit =>
-        `  ${visit.date} · ${visit.name} · ${visit.phone || 'No phone'} · ${visit.services.join(', ')} · ${money(visit.amount)} · tip ${money(visit.tip)} · ${visit.pay || 'unpaid'} · ${visit.status}${visit.status === 'cancelled' ? ` · Reason: ${visit.cancellationReason || 'Not recorded'}` : ''}`
+        `  ${visit.date} · ${visit.name} · ${visit.phone || 'No phone'} · ${visit.services.join(', ')} · ${money(visit.amount)} · tip ${money(visit.tip)} · ${visit.pay || 'unpaid'} · ${visit.status}${visit.status === 'done' ? ` · collected ${money(visitCollectedTotal(visit))}` : ''}${visit.status === 'cancelled' ? ` · Reason: ${visit.cancellationReason || 'Not recorded'}` : ''}`
       ),
       cl && cl.counted != null ? `Cash counted: ${money(cl.counted)} (expected ${money(st.cash + st.tipCash)})` : ''
     ].filter(Boolean);
@@ -878,7 +909,7 @@ export default function App() {
       return `"${safe.replace(/"/g, '""')}"`;
     };
     const rows = [
-      ['Date', 'Time', 'Location', 'Customer', 'Phone', 'Services', 'Amount', 'Tip', 'Payment method', 'Card fee', 'Employee', 'Status'],
+      ['Date', 'Time', 'Location', 'Customer', 'Phone', 'Services', 'Amount', 'Tip', 'Payment method', 'Card fee', 'Collected total', 'Employee', 'Status'],
       ...filteredReportVisits.map(visit => [
         visit.date,
         new Date(visit.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
@@ -889,7 +920,8 @@ export default function App() {
         visit.amount,
         visit.tip,
         visit.pay || 'Unpaid',
-        visit.cardFee || 0,
+        visitCardFee(visit),
+        visit.status === 'done' ? visitCollectedTotal(visit) : '',
         visit.employee,
         visit.status
       ])
@@ -1782,10 +1814,13 @@ export default function App() {
                         }`}>
                           {v.pay === 'cash' ? 'Cash' : 'Card'}
                         </span>
-                        <span className="font-bold font-mono text-sm">{money(v.amount)}</span>
+                        <span className="font-bold font-mono text-sm">{money(v.amount + visitCardFee(v))}</span>
                         {v.tip > 0 && (
                           <span className="text-[#5B6875] font-mono text-[11px]">+ {money(v.tip)} tip</span>
                         )}
+                        <span className="font-bold font-mono text-sm text-[#B3315A]">
+                          Total: {money(visitCollectedTotal(v))}
+                        </span>
                       </div>
                     </div>
                   ))}
@@ -1870,10 +1905,13 @@ export default function App() {
 
             {analyticsDateRange.from <= analyticsDateRange.to && (
               <>
-                <section className="mx-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <section className="mx-5 grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {[
                     { label: 'Completed visits', value: operatorAnalyticsStats.n, accent: 'text-[#16202A]' },
-                    { label: 'Service sales', value: money(operatorAnalyticsStats.sales), accent: 'text-[#B3315A]' }
+                    { label: 'Service sales', value: money(operatorAnalyticsStats.sales), accent: 'text-[#B3315A]' },
+                    { label: 'Cash total', value: money(operatorAnalyticsStats.cashTotal), accent: 'text-teal-800' },
+                    { label: 'Credit total', value: money(operatorAnalyticsStats.creditTotal), accent: 'text-[#B3315A]' },
+                    { label: 'Total collected', value: money(operatorAnalyticsStats.collectedTotal), accent: 'text-[#16202A]' }
                   ].map(metric => (
                     <div key={metric.label} className="bg-white border border-[#D9DFE5] rounded-xl p-4 text-center shadow-xs">
                       <span className="block text-[10px] uppercase tracking-wider text-[#5B6875] font-bold">{metric.label}</span>
@@ -1924,7 +1962,7 @@ export default function App() {
                                 <td className="py-3 px-2 text-right font-mono text-teal-800">{money(visit.tip)}</td>
                                 <td className="py-3 px-2 text-right capitalize text-[#5B6875]">{visit.pay || '—'}</td>
                                 <td className="py-3 pl-2 text-right font-mono font-semibold text-[#16202A]">
-                                  {money(visit.amount + (Number(visit.cardFee) || 0) + visit.tip)}
+                                  {money(visitCollectedTotal(visit))}
                                 </td>
                               </tr>
                             ))}
@@ -2033,11 +2071,14 @@ export default function App() {
 
             {analyticsDateRange.from <= analyticsDateRange.to && (
               <>
-                <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-3 gap-3">
+                <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {[
                     { label: 'Total visits', value: analyticsScopedVisits.length, accent: 'text-[#16202A]' },
                     { label: 'Clients served', value: analyticsStats.n, accent: 'text-[#16202A]' },
                     { label: 'Service sales', value: money(analyticsStats.sales), accent: 'text-[#B3315A]' },
+                    { label: 'Cash total', value: money(analyticsStats.cashTotal), accent: 'text-teal-800' },
+                    { label: 'Credit total', value: money(analyticsStats.creditTotal), accent: 'text-[#B3315A]' },
+                    { label: 'Total collected', value: money(analyticsStats.collectedTotal), accent: 'text-[#16202A]' },
                     { label: 'Tips collected', value: money(analyticsStats.tips), accent: 'text-teal-800' },
                     { label: 'Open orders', value: analyticsStats.waiting + analyticsStats.inService, accent: 'text-amber-700' }
                   ].map(metric => (
@@ -2325,7 +2366,7 @@ export default function App() {
                     </p>
                   ) : (
                     <div className="overflow-x-auto">
-                      <table className="complete-grid w-full min-w-[1050px] text-xs">
+                      <table className="complete-grid w-full min-w-[1160px] text-xs">
                         <thead>
                           <tr className="border-b border-[#D9DFE5] text-left text-[#5B6875] uppercase tracking-wide">
                             <th className="py-2 pr-3">Date</th>
@@ -2336,6 +2377,7 @@ export default function App() {
                             <th className="py-2 px-2 text-right">Amount</th>
                             <th className="py-2 px-2 text-right">Tip</th>
                             <th className="py-2 px-2">Payment</th>
+                            <th className="py-2 px-2 text-right">Collected total</th>
                             <th className="py-2 px-2">Employee</th>
                             <th className="py-2 px-2">Status</th>
                           </tr>
@@ -2351,6 +2393,9 @@ export default function App() {
                               <td className="py-2 px-2 text-right font-mono">{money(visit.amount)}</td>
                               <td className="py-2 px-2 text-right font-mono">{money(visit.tip)}</td>
                               <td className="py-2 px-2 capitalize">{visit.pay || '—'}</td>
+                              <td className="py-2 px-2 text-right font-mono font-semibold">
+                                {visit.status === 'done' ? money(visitCollectedTotal(visit)) : '—'}
+                              </td>
                               <td className="py-2 px-2">{visit.employee || '—'}</td>
                               <td className="py-2 px-2 capitalize text-[#5B6875]">{visit.status.replace('_', ' ')}</td>
                             </tr>
@@ -2694,10 +2739,13 @@ export default function App() {
                               }`}>
                                 {visit.pay === 'cash' ? 'Cash' : 'Card'}
                               </span>
-                              <span className="font-bold font-mono">{money(visit.amount)}</span>
+                              <span className="font-bold font-mono">{money(visit.amount + visitCardFee(visit))}</span>
                               {visit.tip > 0 && (
                                 <span className="text-[#5B6875] font-mono">+ {money(visit.tip)} tip</span>
                               )}
+                              <span className="font-bold font-mono text-[#B3315A]">
+                                Total: {money(visitCollectedTotal(visit))}
+                              </span>
                             </div>
                           </article>
                         ))}
