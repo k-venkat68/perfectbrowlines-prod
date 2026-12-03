@@ -24,7 +24,10 @@ export interface VisitItem {
   status: 'waiting' | 'in_service' | 'done' | 'cancelled';
   amount: number;
   cardFee?: number;
-  pay: 'cash' | 'card' | 'credit' | '';
+  pay: 'cash' | 'card' | 'credit' | 'gift-card' | '';
+  tipPay?: 'cash' | 'card';
+  giftCardCode?: string;
+  giftCardAmount?: number;
   tip: number;
   employee: string;
   ts: number;
@@ -42,6 +45,26 @@ export interface GiftCardPurchaseRequest {
   note: string;
 }
 
+export interface GiftCardPurchaseItem {
+  id: string;
+  loc: number;
+  date: string;
+  buyerName: string;
+  buyerPhone: string;
+  recipientName: string;
+  services: string[];
+  note: string;
+  amount: number;
+  ts: number;
+  status: 'pending_payment' | 'active' | 'redeemed';
+  giftCode?: string;
+  balanceAmount: number;
+  paymentMethod?: 'cash' | 'card';
+  activatedAt?: number;
+  activatedBy?: string;
+  redemptions: Array<{ visitId: string; loc: number; amount: number; redeemedAt: number }>;
+}
+
 export interface ClosingRecord {
   id: string;
   loc: number;
@@ -53,6 +76,7 @@ export interface ClosingRecord {
   tips: number;
   tipCash: number;
   tipCredit: number;
+  giftCardRedemptions?: number;
   expected: number;
   counted?: number | null;
   closedTs: number;

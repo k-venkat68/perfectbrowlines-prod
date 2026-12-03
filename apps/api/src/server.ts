@@ -42,7 +42,10 @@ export interface IVisitDoc {
   status: 'waiting' | 'in_service' | 'done' | 'cancelled';
   amount: number;
   cardFee?: number;
-  pay: 'cash' | 'card' | 'credit' | '';
+  pay: 'cash' | 'card' | 'credit' | 'gift-card' | '';
+  tipPay?: 'cash' | 'card';
+  giftCardCode?: string;
+  giftCardAmount?: number;
   tip: number;
   employee: string;
   ts: number;
@@ -62,6 +65,13 @@ interface IGiftCardPurchaseDoc {
   note: string;
   amount: number;
   ts: number;
+  status: 'pending_payment' | 'active' | 'redeemed';
+  giftCode?: string;
+  balanceAmount: number;
+  paymentMethod?: 'cash' | 'card';
+  activatedAt?: number;
+  activatedBy?: string;
+  redemptions: Array<{ visitId: string; loc: number; amount: number; redeemedAt: number }>;
 }
 
 const VisitSchema = new mongoose.Schema({
@@ -75,7 +85,10 @@ const VisitSchema = new mongoose.Schema({
   status: { type: String, enum: ['waiting', 'in_service', 'done', 'cancelled'], default: 'waiting', index: true },
   amount: { type: Number, default: 0 },
   cardFee: { type: Number, default: 0 },
-  pay: { type: String, enum: ['cash', 'card', 'credit', ''], default: '' },
+  pay: { type: String, enum: ['cash', 'card', 'credit', 'gift-card', ''], default: '' },
+  tipPay: { type: String, enum: ['cash', 'card'] },
+  giftCardCode: { type: String, default: '' },
+  giftCardAmount: { type: Number, default: 0 },
   tip: { type: Number, default: 0 },
   employee: { type: String, default: '' },
   ts: { type: Number, default: () => Date.now() },
@@ -96,7 +109,19 @@ const GiftCardPurchaseSchema = new mongoose.Schema({
   services: [{ type: String }],
   note: { type: String, default: '' },
   amount: { type: Number, required: true },
-  ts: { type: Number, default: () => Date.now() }
+  ts: { type: Number, default: () => Date.now() },
+  status: { type: String, enum: ['pending_payment', 'active', 'redeemed'], default: 'pending_payment', index: true },
+  giftCode: { type: String, unique: true, sparse: true, uppercase: true },
+  balanceAmount: { type: Number, required: true },
+  paymentMethod: { type: String, enum: ['cash', 'card'] },
+  activatedAt: { type: Number },
+  activatedBy: { type: String, default: '' },
+  redemptions: [{
+    visitId: { type: String, required: true },
+    loc: { type: Number, required: true },
+    amount: { type: Number, required: true },
+    redeemedAt: { type: Number, required: true }
+  }]
 }, { timestamps: true, collection: 'giftcardpurchases' });
 
 export interface IClosingDoc {
@@ -110,6 +135,7 @@ export interface IClosingDoc {
   tips: number;
   tipCash: number;
   tipCredit: number;
+  giftCardRedemptions?: number;
   expected: number;
   counted?: number | null;
   closedTs: number;
@@ -126,6 +152,7 @@ const ClosingSchema = new mongoose.Schema({
   tips: { type: Number, default: 0 },
   tipCash: { type: Number, default: 0 },
   tipCredit: { type: Number, default: 0 },
+  giftCardRedemptions: { type: Number, default: 0 },
   expected: { type: Number, default: 0 },
   counted: { type: Number, default: null },
   closedTs: { type: Number, default: () => Date.now() }
@@ -273,6 +300,13 @@ async function initializeMongoDatabase(): Promise<void> {
     { $setOnInsert: { ...DEFAULT_SETTINGS } },
     { upsert: true }
   );
+  const legacyGiftCardPurchases = await GiftCardPurchase.find({ status: { $exists: false } }).lean();
+  for (const purchase of legacyGiftCardPurchases) {
+    await GiftCardPurchase.updateOne(
+      { _id: purchase._id },
+      { $set: { status: 'pending_payment', balanceAmount: purchase.amount, redemptions: [] } }
+    );
+  }
   const shopSettings = await ShopSetting.findOne({ id: 'shop' });
   if (shopSettings) {
     let servicesChanged = false;
@@ -953,7 +987,10 @@ app.post('/api/v1/gift-card-purchases', async (req, res) => {
     services,
     note: typeof note === 'string' ? note.trim().slice(0, 500) : '',
     amount: Math.round(amount * 100) / 100,
-    ts: Date.now()
+    ts: Date.now(),
+    status: 'pending_payment',
+    balanceAmount: Math.round(amount * 100) / 100,
+    redemptions: []
   };
 
   try {
@@ -962,6 +999,94 @@ app.post('/api/v1/gift-card-purchases', async (req, res) => {
   } catch (err) {
     console.error('[MongoDB gift-card purchase create error]:', err);
     return res.status(500).json({ success: false, error: 'Could not save your gift-card request. Please try again.' });
+  }
+});
+
+app.get('/api/v1/gift-card-purchases', async (req, res) => {
+  const session = getSession(req);
+  if (!session) return res.status(401).json({ success: false, error: 'Staff sign-in is required.' });
+  if (!isMongoReady()) {
+    return res.status(503).json({ success: false, error: 'MongoDB is unavailable. Gift cards cannot be loaded.' });
+  }
+
+  try {
+    const query: Record<string, unknown> = {};
+    if (session.role === 'LOCATION_OPERATOR') query.loc = session.loc;
+    const purchases = await GiftCardPurchase.find(query).sort({ ts: -1 }).limit(200).lean();
+    return res.json({ success: true, purchases });
+  } catch (err) {
+    console.error('[MongoDB gift-card purchases read error]:', err);
+    return res.status(500).json({ success: false, error: 'Could not load gift-card purchases.' });
+  }
+});
+
+app.post('/api/v1/gift-card-purchases/:id/activate', async (req, res) => {
+  const session = getSession(req);
+  if (!session) return res.status(401).json({ success: false, error: 'Staff sign-in is required.' });
+  if (req.body?.paymentMethod !== 'cash' && req.body?.paymentMethod !== 'card') {
+    return res.status(400).json({ success: false, error: 'Record whether payment was received by cash or card.' });
+  }
+  if (!isMongoReady()) {
+    return res.status(503).json({ success: false, error: 'MongoDB is unavailable. The gift card was not activated.' });
+  }
+
+  try {
+    const query: Record<string, unknown> = { id: req.params.id, status: 'pending_payment' };
+    if (session.role === 'LOCATION_OPERATOR') query.loc = session.loc;
+    const giftCode = `PBL-${randomBytes(8).toString('hex').toUpperCase()}`;
+    const giftCard = await GiftCardPurchase.findOneAndUpdate(
+      query,
+      {
+        $set: {
+          status: 'active',
+          giftCode,
+          paymentMethod: req.body.paymentMethod,
+          activatedAt: Date.now(),
+          activatedBy: session.fullName
+        }
+      },
+      { new: true, runValidators: true }
+    ).lean();
+
+    if (giftCard) return res.json({ success: true, giftCard });
+
+    const existing = await GiftCardPurchase.findOne(
+      session.role === 'LOCATION_OPERATOR'
+        ? { id: req.params.id, loc: session.loc }
+        : { id: req.params.id }
+    ).lean();
+    if (!existing) return res.status(404).json({ success: false, error: 'Gift-card request was not found.' });
+    if (existing.status === 'active' || existing.status === 'redeemed') {
+      return res.json({ success: true, giftCard: existing });
+    }
+    return res.status(409).json({ success: false, error: 'This gift-card request is no longer awaiting payment.' });
+  } catch (err) {
+    console.error('[MongoDB gift-card activation error]:', err);
+    return res.status(500).json({ success: false, error: 'Could not activate this gift card. Please try again.' });
+  }
+});
+
+app.get('/api/v1/gift-cards/validate/:code', async (req, res) => {
+  const session = getSession(req);
+  if (!session) return res.status(401).json({ success: false, error: 'Staff sign-in is required.' });
+  if (!isMongoReady()) {
+    return res.status(503).json({ success: false, error: 'MongoDB is unavailable. Gift cards cannot be validated.' });
+  }
+
+  try {
+    const code = req.params.code.trim().toUpperCase();
+    const giftCard = await GiftCardPurchase.findOne({
+      giftCode: code,
+      status: 'active',
+      balanceAmount: { $gt: 0 }
+    }).select('giftCode balanceAmount').lean();
+    if (!giftCard) {
+      return res.status(404).json({ success: false, error: 'Gift card is invalid, inactive, or has no remaining balance.' });
+    }
+    return res.json({ success: true, giftCard });
+  } catch (err) {
+    console.error('[MongoDB gift-card validation error]:', err);
+    return res.status(500).json({ success: false, error: 'Could not validate this gift card.' });
   }
 });
 
@@ -1090,12 +1215,107 @@ app.put('/api/v1/visits/:id', async (req, res) => {
   }
 
   const numericTip = Number(tip);
-  if (Object.keys(req.body || {}).some(key => key !== 'tip' && key !== 'pay' && key !== 'status')) {
+  const giftCardCode = typeof req.body?.giftCardCode === 'string'
+    ? req.body.giftCardCode.trim().toUpperCase()
+    : '';
+  if (Object.keys(req.body || {}).some(key =>
+    key !== 'tip' && key !== 'pay' && key !== 'status' && key !== 'giftCardCode'
+  ) || (req.body?.giftCardCode !== undefined && typeof req.body.giftCardCode !== 'string')) {
     return res.status(400).json({ success: false, error: 'Operators may only set a tip and payment method.' });
   }
   if (status !== 'done' || !Number.isFinite(numericTip) || numericTip < 0 ||
       (pay !== 'cash' && pay !== 'card')) {
     return res.status(400).json({ success: false, error: 'A valid tip, Cash or Card payment, and checkout confirmation are required.' });
+  }
+
+  if (giftCardCode) {
+    const mongoSession = await mongoose.startSession();
+    const checkout: { visit?: IVisitDoc; error?: string; statusCode?: number } = {};
+    try {
+      await mongoSession.withTransaction(async () => {
+        const openVisit = await Visit.findOne({
+          id,
+          loc: session.loc,
+          status: 'in_service'
+        }).session(mongoSession).lean();
+        if (!openVisit) {
+          checkout.error = 'This open order was not found at your location.';
+          checkout.statusCode = 404;
+          return;
+        }
+
+        const serviceTotal = Math.round(Number(openVisit.amount) * 100) / 100;
+        const redeemedAt = Date.now();
+        const giftCard = await GiftCardPurchase.findOneAndUpdate(
+          {
+            giftCode: giftCardCode,
+            status: 'active',
+            balanceAmount: { $gte: serviceTotal }
+          },
+          {
+            $inc: { balanceAmount: -serviceTotal },
+            $push: {
+              redemptions: {
+                visitId: id,
+                loc: session.loc,
+                amount: serviceTotal,
+                redeemedAt
+              }
+            }
+          },
+          { new: true, session: mongoSession }
+        ).lean();
+        if (!giftCard) {
+          checkout.error = 'Gift card is invalid, inactive, or does not cover the full service total.';
+          checkout.statusCode = 400;
+          return;
+        }
+
+        if (giftCard.balanceAmount <= 0.005) {
+          await GiftCardPurchase.updateOne(
+            { _id: giftCard._id, status: 'active' },
+            { $set: { status: 'redeemed', balanceAmount: 0 } },
+            { session: mongoSession }
+          );
+        }
+
+        const updatedVisit = await Visit.findOneAndUpdate(
+          { id, loc: session.loc, status: 'in_service' },
+          {
+            $set: {
+              status: 'done',
+              tip: Math.round(numericTip * 100) / 100,
+              cardFee: pay === 'card' ? CARD_FEE : 0,
+              pay: 'gift-card',
+              tipPay: pay,
+              giftCardCode,
+              giftCardAmount: serviceTotal,
+              doneTs: redeemedAt
+            }
+          },
+          { new: true, runValidators: true, session: mongoSession }
+        ).lean();
+        if (!updatedVisit) throw new Error('The visit changed before gift-card checkout completed.');
+        checkout.visit = updatedVisit as IVisitDoc;
+      });
+    } catch (err) {
+      console.error('[MongoDB gift-card checkout error]:', err);
+      return res.status(500).json({ success: false, error: 'Could not safely apply the gift card. Checkout was not saved.' });
+    } finally {
+      await mongoSession.endSession();
+    }
+
+    if (checkout.error) {
+      return res.status(checkout.statusCode || 400).json({ success: false, error: checkout.error });
+    }
+    const updatedVisit = checkout.visit;
+    if (!updatedVisit) {
+      return res.status(500).json({ success: false, error: 'Could not safely apply the gift card. Checkout was not saved.' });
+    }
+
+    const index = memoryVisits.findIndex(visit => visit.id === id);
+    if (index !== -1) memoryVisits[index] = { ...memoryVisits[index], ...updatedVisit };
+    return res.json({ success: true, visit: updatedVisit, source: 'mongodb' });
   }
 
   try {
@@ -1106,6 +1326,7 @@ app.put('/api/v1/visits/:id', async (req, res) => {
           status: 'done',
           tip: Math.round(numericTip * 100) / 100,
           cardFee: pay === 'card' ? CARD_FEE : 0,
+          tipPay: pay,
           pay,
           doneTs: Date.now()
         }

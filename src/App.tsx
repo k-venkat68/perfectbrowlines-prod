@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { VisitItem, ClosingRecord, ShopSettings, SalonUser } from './types';
+import { VisitItem, ClosingRecord, ShopSettings, SalonUser, GiftCardPurchaseItem } from './types';
 import { salonApi } from './api/salonApi';
 import { StaffLoginModal } from './components/StaffLoginModal';
 import { motion, useReducedMotion } from 'motion/react';
@@ -144,7 +144,16 @@ export default function App() {
   const [updatingVisitId, setUpdatingVisitId] = useState<string | null>(null);
   const [cancelingVisitId, setCancelingVisitId] = useState<string | null>(null);
   const [cancellationReason, setCancellationReason] = useState('');
-  const [drafts, setDrafts] = useState<Record<string, { pay: 'cash' | 'card'; tip: number | '' }>>({});
+  const [drafts, setDrafts] = useState<Record<string, {
+    pay: 'cash' | 'card';
+    tip: number | '';
+    giftCardCode: string;
+    giftCardBalance: number | null;
+  }>>({});
+  const [giftCardPurchases, setGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
+  const [giftCardPaymentMethods, setGiftCardPaymentMethods] = useState<Record<string, 'cash' | 'card'>>({});
+  const [activatingGiftCardId, setActivatingGiftCardId] = useState<string | null>(null);
+  const [validatingGiftCardId, setValidatingGiftCardId] = useState<string | null>(null);
   const [serviceAddOpenVisitId, setServiceAddOpenVisitId] = useState<string | null>(null);
   const [serviceAddDrafts, setServiceAddDrafts] = useState<Record<string, string[]>>({});
 
@@ -211,12 +220,14 @@ export default function App() {
   };
 
   const visitCardFee = (visit: VisitItem): number => {
-    if (visit.pay !== 'card' && visit.pay !== 'credit') return 0;
+    if (visit.pay === 'gift-card' ? visit.tipPay !== 'card' : visit.pay !== 'card' && visit.pay !== 'credit') return 0;
     const recordedFee = Number(visit.cardFee);
     return Number.isFinite(recordedFee) && recordedFee > 0 ? recordedFee : CARD_FEE;
   };
   const visitCollectedTotal = (visit: VisitItem): number =>
     (Number(visit.amount) || 0) + visitCardFee(visit) + (Number(visit.tip) || 0);
+  const visitPaymentLabel = (visit: VisitItem): string =>
+    visit.pay === 'gift-card' ? 'Gift card' : visit.pay || 'Unpaid';
 
   const locName = (i: number): string => settings.locations[i] || (i === 1 ? 'Jackson' : 'Battle Creek');
   const servicePrice = (service: ShopSettings['services'][number], location: number): number =>
@@ -271,11 +282,13 @@ export default function App() {
         const monthStart = `${today.slice(0, 7)}-01`;
         setMonthVisits(await salonApi.fetchVisits({ from: monthStart, to: today }));
         setClosings(currentUser.role === 'SUPER_ADMIN' ? await salonApi.fetchClosings() : []);
+        setGiftCardPurchases(await salonApi.fetchGiftCardPurchases());
       } else {
         setVisits([]);
         setWeekVisits([]);
         setMonthVisits([]);
         setClosings([]);
+        setGiftCardPurchases([]);
       }
       return health.mongodb?.readyState === 1 && s !== null;
     } catch (err) {
@@ -364,6 +377,7 @@ export default function App() {
   useEffect(() => {
     if (!currentUser || analyticsDateRange.from > analyticsDateRange.to) {
       setAnalyticsVisits([]);
+      setGiftCardPurchases([]);
       return;
     }
 
@@ -451,6 +465,7 @@ export default function App() {
     let cash = 0;
     let credit = 0;
     let tips = 0;
+    let giftCardRedemptions = 0;
     let cardFees = 0;
     let tipCash = 0;
     let tipCredit = 0;
@@ -471,17 +486,21 @@ export default function App() {
         const a = Number(v.amount) || 0;
         const fee = visitCardFee(v);
         const t = Number(v.tip) || 0;
+        const giftCardAmount = Math.min(a, Math.max(0, Number(v.giftCardAmount) || 0));
+        const remainingServiceAmount = a - giftCardAmount;
+        const tipPaymentMethod = v.tipPay || (v.pay === 'gift-card' ? 'cash' : v.pay);
         sales += a;
         tips += t;
         cardFees += fee;
-        if (v.pay === 'cash') {
-          cash += a;
+        giftCardRedemptions += giftCardAmount;
+        if (tipPaymentMethod === 'cash') {
+          cash += remainingServiceAmount;
           tipCash += t;
-          cashTotal += a + t;
+          cashTotal += remainingServiceAmount + t;
         } else {
-          credit += a + fee;
+          credit += remainingServiceAmount + fee;
           tipCredit += t;
-          creditTotal += a + fee + t;
+          creditTotal += remainingServiceAmount + fee + t;
         }
         const emp = v.employee || 'Unassigned';
         if (!by[emp]) by[emp] = { n: 0, sales: 0, tips: 0 };
@@ -498,11 +517,12 @@ export default function App() {
       credit,
       cardFees,
       tips,
+      giftCardRedemptions,
       tipCash,
       tipCredit,
       cashTotal,
       creditTotal,
-      collectedTotal: cashTotal + creditTotal,
+      collectedTotal: cashTotal + creditTotal + giftCardRedemptions,
       waiting,
       inService,
       cancelled,
@@ -594,7 +614,12 @@ export default function App() {
   const handleOpenBilling = (v: VisitItem) => {
     setDrafts(prev => ({
       ...prev,
-      [v.id]: { pay: v.pay === 'card' ? 'card' : 'cash', tip: v.tip || 0 }
+      [v.id]: {
+        pay: v.pay === 'card' ? 'card' : 'cash',
+        tip: v.tip || 0,
+        giftCardCode: '',
+        giftCardBalance: null
+      }
     }));
     setOpenVisitId(v.id);
   };
@@ -602,7 +627,8 @@ export default function App() {
   // Save Billing & Mark Done (Pushes to MongoDB)
   const handleSaveBilling = async (vId: string) => {
     const draft = drafts[vId];
-    if (!draft || updatingVisitId) return;
+    const visit = visits.find(item => item.id === vId);
+    if (!draft || !visit || updatingVisitId) return;
 
     const tip = parseFloat(String(draft.tip)) || 0;
 
@@ -610,11 +636,21 @@ export default function App() {
       showToast('Please enter a valid tip amount.');
       return;
     }
+    const giftCardCode = draft.giftCardCode.trim().toUpperCase();
+    if (giftCardCode && draft.giftCardBalance === null) {
+      showToast('Validate the gift-card code before completing checkout.');
+      return;
+    }
+    if (giftCardCode && (draft.giftCardBalance || 0) < visit.amount) {
+      showToast('The gift-card balance must cover the full service total.');
+      return;
+    }
 
     const updates = {
       status: 'done',
       pay: draft.pay,
-      tip: Math.round(tip * 100) / 100
+      tip: Math.round(tip * 100) / 100,
+      ...(giftCardCode ? { giftCardCode } : {})
     } as const;
 
     setUpdatingVisitId(vId);
@@ -629,6 +665,72 @@ export default function App() {
       }
     } finally {
       setUpdatingVisitId(null);
+    }
+  };
+
+  const handleValidateGiftCard = async (visit: VisitItem) => {
+    const draft = drafts[visit.id];
+    const code = draft?.giftCardCode.trim();
+    if (!draft || !code) {
+      showToast('Enter the gift-card code first.');
+      return;
+    }
+
+    setValidatingGiftCardId(visit.id);
+    try {
+      const result = await salonApi.validateGiftCard(code);
+      if ('giftCard' in result) {
+        setDrafts(previous => ({
+          ...previous,
+          [visit.id]: {
+            ...previous[visit.id],
+            giftCardCode: result.giftCard.giftCode,
+            giftCardBalance: result.giftCard.balanceAmount
+          }
+        }));
+        showToast(
+          result.giftCard.balanceAmount >= visit.amount
+            ? `Gift card validated. Remaining balance: ${money(result.giftCard.balanceAmount)}.`
+            : `Gift card balance ${money(result.giftCard.balanceAmount)} is below the service total ${money(visit.amount)}.`
+        );
+      } else {
+        setDrafts(previous => ({
+          ...previous,
+          [visit.id]: { ...previous[visit.id], giftCardBalance: null }
+        }));
+        showToast(result.error);
+      }
+    } finally {
+      setValidatingGiftCardId(null);
+    }
+  };
+
+  const handleActivateGiftCard = async (purchase: GiftCardPurchaseItem) => {
+    if (activatingGiftCardId) return;
+    const paymentMethod = giftCardPaymentMethods[purchase.id] || 'cash';
+    setActivatingGiftCardId(purchase.id);
+    try {
+      const result = await salonApi.activateGiftCardPurchase(purchase.id, paymentMethod);
+      if ('giftCard' in result) {
+        setGiftCardPurchases(previous => previous.map(item =>
+          item.id === purchase.id ? result.giftCard : item
+        ));
+        showToast('Payment recorded and gift card activated. Share the code with the purchaser.');
+      } else {
+        showToast(result.error);
+      }
+    } finally {
+      setActivatingGiftCardId(null);
+    }
+  };
+
+  const handleCopyGiftCardCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      showToast('Gift-card code copied.');
+    } catch (err) {
+      console.error('[App] Copy gift-card code failed', err);
+      showToast('Could not copy the gift-card code. Please copy it manually.');
     }
   };
 
@@ -727,6 +829,7 @@ export default function App() {
       tips: Math.round(reportStats.tips * 100) / 100,
       tipCash: Math.round(reportStats.tipCash * 100) / 100,
       tipCredit: Math.round(reportStats.tipCredit * 100) / 100,
+      giftCardRedemptions: Math.round(reportStats.giftCardRedemptions * 100) / 100,
       expected,
       counted,
       closedTs: Date.now()
@@ -906,6 +1009,7 @@ export default function App() {
       `Total sales: ${money(st.sales)}`,
       `Cash sales: ${money(st.cash)}`,
       `Card sales: ${money(st.credit)}`,
+      `Gift-card redemptions: ${money(st.giftCardRedemptions)}`,
       `Cash total: ${money(st.cashTotal)}`,
       `Credit total: ${money(st.creditTotal)}`,
       `Total collected: ${money(st.collectedTotal)}`,
@@ -914,7 +1018,7 @@ export default function App() {
       ...Object.keys(st.by).map(k => `  ${k}: ${st.by[k].n} clients, ${money(st.by[k].sales)}, tips ${money(st.by[k].tips)}`),
       'Client records:',
       ...filteredReportVisits.map(visit =>
-        `  ${visit.date} · ${visit.name} · ${visit.phone || 'No phone'} · ${visit.services.join(', ')} · ${money(visit.amount)} · tip ${money(visit.tip)} · ${visit.pay || 'unpaid'} · ${visit.status}${visit.status === 'done' ? ` · collected ${money(visitCollectedTotal(visit))}` : ''}${visit.status === 'cancelled' ? ` · Reason: ${visit.cancellationReason || 'Not recorded'}` : ''}`
+        `  ${visit.date} · ${visit.name} · ${visit.phone || 'No phone'} · ${visit.services.join(', ')} · ${money(visit.amount)} · tip ${money(visit.tip)} · ${visitPaymentLabel(visit)} · ${visit.status}${visit.status === 'done' ? ` · collected ${money(visitCollectedTotal(visit))}` : ''}${visit.status === 'cancelled' ? ` · Reason: ${visit.cancellationReason || 'Not recorded'}` : ''}`
       ),
       cl && cl.counted != null ? `Cash counted: ${money(cl.counted)} (expected ${money(st.cash + st.tipCash)})` : ''
     ].filter(Boolean);
@@ -940,7 +1044,7 @@ export default function App() {
         visit.services.join(', '),
         visit.amount,
         visit.tip,
-        visit.pay || 'Unpaid',
+        visitPaymentLabel(visit),
         visitCardFee(visit),
         visit.status === 'done' ? visitCollectedTotal(visit) : '',
         visit.employee,
@@ -1575,7 +1679,12 @@ export default function App() {
                 <div className="space-y-3">
                   {activeOrders.map((v, i) => {
                     const isOpen = openVisitId === v.id;
-                    const draft = drafts[v.id] || { pay: 'cash', tip: 0 };
+                    const draft = drafts[v.id] || {
+                      pay: 'cash' as const,
+                      tip: 0 as const,
+                      giftCardCode: '',
+                      giftCardBalance: null
+                    };
                     const isInService = v.status === 'in_service';
 
                     return (
@@ -1715,7 +1824,9 @@ export default function App() {
 
                               {/* Payment Method */}
                               <div>
-                                <label className="block text-xs font-bold text-[#5B6875] mb-1">Payment method (customer choice)</label>
+                                <label className="block text-xs font-bold text-[#5B6875] mb-1">
+                                  {draft.giftCardCode ? 'Payment for tip / card fee' : 'Payment method (customer choice)'}
+                                </label>
                                 <div className="flex gap-1">
                                   <button
                                     type="button"
@@ -1753,20 +1864,72 @@ export default function App() {
                               </div>
                             </div>
 
+                            <div className="rounded-lg border border-[#D9DFE5] bg-[#F8F9FA] p-3 space-y-2">
+                              <label htmlFor={`gift-card-code-${v.id}`} className="block text-xs font-bold text-[#5B6875]">
+                                Gift card code (optional; must cover service total)
+                              </label>
+                              <div className="flex flex-col gap-2 sm:flex-row">
+                                <input
+                                  id={`gift-card-code-${v.id}`}
+                                  type="text"
+                                  autoComplete="off"
+                                  maxLength={40}
+                                  value={draft.giftCardCode}
+                                  onChange={event => setDrafts(previous => ({
+                                    ...previous,
+                                    [v.id]: {
+                                      ...draft,
+                                      giftCardCode: event.target.value.toUpperCase(),
+                                      giftCardBalance: null
+                                    }
+                                  }))}
+                                  placeholder="PBL-..."
+                                  className="min-w-0 flex-1 p-2 bg-white border border-[#D9DFE5] rounded text-sm font-mono uppercase"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleValidateGiftCard(v)}
+                                  disabled={!draft.giftCardCode.trim() || validatingGiftCardId === v.id}
+                                  className="px-3 py-2 bg-white border border-[#D9DFE5] text-[#16202A] text-xs font-semibold rounded disabled:opacity-50 cursor-pointer"
+                                >
+                                  {validatingGiftCardId === v.id ? 'Checking...' : 'Validate code'}
+                                </button>
+                              </div>
+                              {draft.giftCardBalance !== null && (
+                                <p className={`text-xs font-semibold ${
+                                  draft.giftCardBalance >= v.amount ? 'text-emerald-800' : 'text-rose-700'
+                                }`}>
+                                  {draft.giftCardBalance >= v.amount
+                                    ? `Validated balance: ${money(draft.giftCardBalance)}. Gift card covers the full service total.`
+                                    : `Balance ${money(draft.giftCardBalance)} is below the full service total ${money(v.amount)}.`}
+                                </p>
+                              )}
+                            </div>
+
                             <div className="space-y-1 text-sm">
-                              <p className="text-[#5B6875]">Service total: {money(v.amount)}</p>
+                              {draft.giftCardBalance !== null && draft.giftCardBalance >= v.amount
+                                ? <p className="text-emerald-800">Gift card applied: {money(v.amount)}</p>
+                                : <p className="text-[#5B6875]">Service total: {money(v.amount)}</p>}
                               {draft.pay === 'card' && (
                                 <p className="text-[#5B6875]">Card fee: {money(CARD_FEE)}</p>
                               )}
                               <p className="font-bold text-[#16202A]">
-                                Final bill: {money(v.amount + (draft.pay === 'card' ? CARD_FEE : 0) + (Number(draft.tip) || 0))}
+                                Final bill: {money(
+                                  (draft.giftCardBalance !== null && draft.giftCardBalance >= v.amount ? 0 : v.amount) +
+                                  (draft.pay === 'card' ? CARD_FEE : 0) +
+                                  (Number(draft.tip) || 0)
+                                )}
                               </p>
                             </div>
                             <div className="flex flex-wrap items-center justify-end gap-2">
                               <button
                                 type="button"
                                 onClick={() => handleSaveBilling(v.id)}
-                                disabled={updatingVisitId === v.id}
+                                disabled={
+                                  updatingVisitId === v.id ||
+                                  (!!draft.giftCardCode.trim() &&
+                                    (draft.giftCardBalance === null || draft.giftCardBalance < v.amount))
+                                }
                                 className="px-4 py-2 bg-[#B3315A] text-white text-xs font-bold rounded shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                               >
                                 {updatingVisitId === v.id ? 'Saving...' : 'Complete checkout'}
@@ -1861,6 +2024,103 @@ export default function App() {
               )}
             </section>
 
+            <section className="bg-white border border-[#D9DFE5] rounded-xl p-6 space-y-4 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D9DFE5] pb-3">
+                <h3 className="text-lg font-bold font-serif text-[#16202A]">Gift card requests at {locName(loc)}</h3>
+                <span className="text-xs text-[#5B6875] font-semibold">
+                  {giftCardPurchases.filter(purchase => purchase.status === 'pending_payment').length} awaiting payment
+                </span>
+              </div>
+              {giftCardPurchases.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#5B6875] border border-dashed border-[#D9DFE5] rounded-lg">
+                  No gift-card requests yet.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {giftCardPurchases.map(purchase => {
+                    const paymentMethod = giftCardPaymentMethods[purchase.id] || 'cash';
+                    const isPending = purchase.status === 'pending_payment';
+                    return (
+                      <article key={purchase.id} className="rounded-lg border border-[#D9DFE5] bg-[#F8F9FA] p-4 space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="font-bold text-sm text-[#16202A]">{purchase.buyerName}</p>
+                            <p className="text-xs text-[#5B6875]">
+                              {purchase.buyerPhone || 'No phone provided'}
+                              {purchase.recipientName ? ` · For ${purchase.recipientName}` : ''}
+                              {` · ${locName(purchase.loc)} · ${new Date(purchase.ts).toLocaleDateString()}`}
+                            </p>
+                          </div>
+                          <span className={`rounded-full px-2 py-1 text-[10px] font-bold uppercase ${
+                            isPending
+                              ? 'bg-amber-100 text-amber-900'
+                              : purchase.status === 'active'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-[#E9EDF1] text-[#5B6875]'
+                          }`}>
+                            {isPending ? 'Awaiting payment' : purchase.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#5B6875]">
+                          Services: <span className="font-semibold text-[#16202A]">{purchase.services.join(', ')}</span>
+                          {' · '}Gift-card value: <span className="font-mono font-bold text-[#16202A]">{money(purchase.amount)}</span>
+                        </p>
+                        {purchase.note && <p className="text-xs text-[#5B6875]">Note: {purchase.note}</p>}
+
+                        {isPending ? (
+                          <div className="flex flex-wrap items-center gap-2 border-t border-[#D9DFE5] pt-3">
+                            <label htmlFor={`gift-card-payment-${purchase.id}`} className="text-xs font-semibold text-[#5B6875]">
+                              Payment received by
+                            </label>
+                            <select
+                              id={`gift-card-payment-${purchase.id}`}
+                              value={paymentMethod}
+                              onChange={event => setGiftCardPaymentMethods(previous => ({
+                                ...previous,
+                                [purchase.id]: event.target.value as 'cash' | 'card'
+                              }))}
+                              className="rounded border border-[#D9DFE5] bg-white px-2.5 py-2 text-xs font-semibold"
+                            >
+                              <option value="cash">Cash</option>
+                              <option value="card">Card</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => handleActivateGiftCard(purchase)}
+                              disabled={activatingGiftCardId === purchase.id}
+                              className="ml-auto rounded bg-[#0E7C7B] px-3 py-2 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                            >
+                              {activatingGiftCardId === purchase.id ? 'Activating...' : 'Confirm payment & activate'}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#D9DFE5] pt-3">
+                            <div>
+                              <p className="text-xs font-bold text-[#16202A]">
+                                Code: <span className="font-mono tracking-wider">{purchase.giftCode || 'Unavailable'}</span>
+                              </p>
+                              <p className="text-[11px] text-[#5B6875]">
+                                Remaining balance {money(purchase.balanceAmount)} · Paid by {purchase.paymentMethod || '—'}
+                              </p>
+                            </div>
+                            {purchase.giftCode && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyGiftCardCode(purchase.giftCode!)}
+                                className="rounded border border-[#D9DFE5] bg-white px-3 py-2 text-xs font-semibold text-[#16202A] hover:border-[#B3315A]/50 cursor-pointer"
+                              >
+                                Copy code to share
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
             {/* Served Today List */}
             <section className="bg-white border border-[#D9DFE5] rounded-xl p-6 space-y-4 shadow-xs">
               <div className="flex items-center justify-between border-b border-[#D9DFE5] pb-3">
@@ -1891,9 +2151,13 @@ export default function App() {
 
                       <div className="flex items-center gap-2">
                         <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                          v.pay === 'cash' ? 'bg-teal-100 text-teal-800' : 'bg-rose-100 text-[#B3315A]'
+                          v.pay === 'gift-card'
+                            ? 'bg-violet-100 text-violet-800'
+                            : v.pay === 'cash'
+                              ? 'bg-teal-100 text-teal-800'
+                              : 'bg-rose-100 text-[#B3315A]'
                         }`}>
-                          {v.pay === 'cash' ? 'Cash' : 'Card'}
+                          {visitPaymentLabel(v)}
                         </span>
                         <span className="font-bold font-mono text-sm">{money(v.amount + visitCardFee(v))}</span>
                         {v.tip > 0 && (
@@ -1992,6 +2256,7 @@ export default function App() {
                     { label: 'Service sales', value: money(operatorAnalyticsStats.sales), accent: 'text-[#B3315A]' },
                     { label: 'Cash total', value: money(operatorAnalyticsStats.cashTotal), accent: 'text-teal-800' },
                     { label: 'Credit total', value: money(operatorAnalyticsStats.creditTotal), accent: 'text-[#B3315A]' },
+                    { label: 'Gift cards redeemed', value: money(operatorAnalyticsStats.giftCardRedemptions), accent: 'text-violet-800' },
                     { label: 'Total collected', value: money(operatorAnalyticsStats.collectedTotal), accent: 'text-[#16202A]' }
                   ].map(metric => (
                     <div key={metric.label} className="bg-white border border-[#D9DFE5] rounded-xl p-4 text-center shadow-xs">
@@ -2041,7 +2306,7 @@ export default function App() {
                                 <td className="py-3 px-2 text-[#5B6875]">{visit.services.join(', ')}</td>
                                 <td className="py-3 px-2 text-right font-mono">{money(visit.amount)}</td>
                                 <td className="py-3 px-2 text-right font-mono text-teal-800">{money(visit.tip)}</td>
-                                <td className="py-3 px-2 text-right capitalize text-[#5B6875]">{visit.pay || '—'}</td>
+                                <td className="py-3 px-2 text-right capitalize text-[#5B6875]">{visitPaymentLabel(visit)}</td>
                                 <td className="py-3 pl-2 text-right font-mono font-semibold text-[#16202A]">
                                   {money(visitCollectedTotal(visit))}
                                 </td>
@@ -2159,6 +2424,7 @@ export default function App() {
                     { label: 'Service sales', value: money(analyticsStats.sales), accent: 'text-[#B3315A]' },
                     { label: 'Cash total', value: money(analyticsStats.cashTotal), accent: 'text-teal-800' },
                     { label: 'Credit total', value: money(analyticsStats.creditTotal), accent: 'text-[#B3315A]' },
+                    { label: 'Gift cards redeemed', value: money(analyticsStats.giftCardRedemptions), accent: 'text-violet-800' },
                     { label: 'Total collected', value: money(analyticsStats.collectedTotal), accent: 'text-[#16202A]' },
                     { label: 'Tips collected', value: money(analyticsStats.tips), accent: 'text-teal-800' },
                     { label: 'Open orders', value: analyticsStats.waiting + analyticsStats.inService, accent: 'text-amber-700' }
@@ -2212,6 +2478,7 @@ export default function App() {
                               <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Cancelled</span><strong>{location.cancelled}</strong></div>
                               <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Cash sales</span><strong>{money(location.cash)}</strong></div>
                               <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Card sales</span><strong>{money(location.credit)}</strong></div>
+                              <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Gift cards redeemed</span><strong>{money(location.giftCardRedemptions)}</strong></div>
                             </div>
                           </article>
                         );
@@ -2395,6 +2662,12 @@ export default function App() {
                   <span className="font-mono">{money(reportStats.credit)}</span>
                 </div>
 
+                <div className="ln text-xs text-violet-800 pl-3">
+                  <span>Gift cards redeemed</span>
+                  <span className="dots" />
+                  <span className="font-mono">{money(reportStats.giftCardRedemptions)}</span>
+                </div>
+
                 <div className="ln text-xs text-[#5B6875] pl-3">
                   <span>Card fees included</span>
                   <span className="dots" />
@@ -2473,7 +2746,7 @@ export default function App() {
                               <td className="py-2 px-2">{visit.services.join(', ')}</td>
                               <td className="py-2 px-2 text-right font-mono">{money(visit.amount)}</td>
                               <td className="py-2 px-2 text-right font-mono">{money(visit.tip)}</td>
-                              <td className="py-2 px-2 capitalize">{visit.pay || '—'}</td>
+                              <td className="py-2 px-2 capitalize">{visitPaymentLabel(visit)}</td>
                               <td className="py-2 px-2 text-right font-mono font-semibold">
                                 {visit.status === 'done' ? money(visitCollectedTotal(visit)) : '—'}
                               </td>
@@ -2816,9 +3089,13 @@ export default function App() {
                             </div>
                             <div className="flex items-center gap-2">
                               <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                visit.pay === 'cash' ? 'bg-teal-100 text-teal-800' : 'bg-rose-100 text-[#B3315A]'
+                                visit.pay === 'gift-card'
+                                  ? 'bg-violet-100 text-violet-800'
+                                  : visit.pay === 'cash'
+                                    ? 'bg-teal-100 text-teal-800'
+                                    : 'bg-rose-100 text-[#B3315A]'
                               }`}>
-                                {visit.pay === 'cash' ? 'Cash' : 'Card'}
+                                {visitPaymentLabel(visit)}
                               </span>
                               <span className="font-bold font-mono">{money(visit.amount + visitCardFee(visit))}</span>
                               {visit.tip > 0 && (

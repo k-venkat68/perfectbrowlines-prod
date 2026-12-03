@@ -1,4 +1,11 @@
-import { VisitItem, ClosingRecord, ShopSettings, SalonUser, GiftCardPurchaseRequest } from '../types';
+import {
+  VisitItem,
+  ClosingRecord,
+  ShopSettings,
+  SalonUser,
+  GiftCardPurchaseItem,
+  GiftCardPurchaseRequest
+} from '../types';
 
 export const salonApi = {
   async fetchSession(): Promise<SalonUser | null> {
@@ -116,11 +123,63 @@ export const salonApi = {
     }
   },
 
+  async fetchGiftCardPurchases(): Promise<GiftCardPurchaseItem[]> {
+    try {
+      const res = await fetch('/api/v1/gift-card-purchases');
+      const data = await res.json();
+      if (!res.ok || !data.success || !Array.isArray(data.purchases)) {
+        console.error('[salonApi] fetch gift-card purchases failed', data.error || res.statusText);
+        return [];
+      }
+      return data.purchases;
+    } catch (err) {
+      console.error('[salonApi] fetch gift-card purchases failed', err);
+      return [];
+    }
+  },
+
+  async activateGiftCardPurchase(
+    id: string,
+    paymentMethod: 'cash' | 'card'
+  ): Promise<{ giftCard: GiftCardPurchaseItem } | { error: string }> {
+    try {
+      const res = await fetch(`/api/v1/gift-card-purchases/${encodeURIComponent(id)}/activate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paymentMethod })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.giftCard) {
+        return { error: data.error || `Gift-card activation failed (HTTP ${res.status}).` };
+      }
+      return { giftCard: data.giftCard };
+    } catch (err) {
+      console.error('[salonApi] activate gift-card purchase failed', err);
+      return { error: 'Could not reach the server. The gift card was not activated.' };
+    }
+  },
+
+  async validateGiftCard(
+    code: string
+  ): Promise<{ giftCard: { giftCode: string; balanceAmount: number } } | { error: string }> {
+    try {
+      const res = await fetch(`/api/v1/gift-cards/validate/${encodeURIComponent(code)}`);
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.giftCard) {
+        return { error: data.error || `Gift-card validation failed (HTTP ${res.status}).` };
+      }
+      return { giftCard: data.giftCard };
+    } catch (err) {
+      console.error('[salonApi] validate gift card failed', err);
+      return { error: 'Could not reach the server. Gift card was not validated.' };
+    }
+  },
+
   async updateVisit(
     id: string,
     updates:
       | { status: 'in_service' }
-      | { status: 'done'; tip: number; pay: 'cash' | 'card' }
+      | { status: 'done'; tip: number; pay: 'cash' | 'card'; giftCardCode?: string }
       | { status: 'cancelled'; cancellationReason: string }
       | { servicesToAdd: string[] }
   ): Promise<VisitItem | null> {
