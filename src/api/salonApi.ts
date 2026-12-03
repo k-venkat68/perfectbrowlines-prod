@@ -1,4 +1,4 @@
-import { VisitItem, ClosingRecord, ShopSettings, SalonUser } from '../types';
+import { VisitItem, ClosingRecord, ShopSettings, SalonUser, GiftCardPurchaseRequest } from '../types';
 
 export const salonApi = {
   async fetchSession(): Promise<SalonUser | null> {
@@ -92,6 +92,27 @@ export const salonApi = {
       const message = err instanceof Error ? err.message : 'Unknown network error';
       console.error('[salonApi] createVisit error', message);
       return { error: `Could not reach the app server; check-in was not saved. ${message}` };
+    }
+  },
+
+  async createGiftCardPurchase(
+    payload: GiftCardPurchaseRequest
+  ): Promise<{ success: true } | { error: string }> {
+    try {
+      const res = await fetch('/api/v1/gift-card-purchases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { error: data.error || `Gift-card request failed (HTTP ${res.status}).` };
+      }
+      return { success: true };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown network error';
+      console.error('[salonApi] create gift-card purchase failed', message);
+      return { error: `Could not reach the server; your gift-card request was not saved. ${message}` };
     }
   },
 

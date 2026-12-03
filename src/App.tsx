@@ -107,8 +107,10 @@ export default function App() {
       { n: 'Upper lip', p: 7 },
       { n: 'Chin', p: 7 },
       { n: 'Forehead', p: 7 },
-      { n: 'Sideburns', p: 8 },
+      { n: 'Sideburns', p: 7 },
       { n: 'Full face', p: 40 },
+      { n: 'Full face no eyebrows', p: 28 },
+      { n: 'Cheeks', p: 10 },
       { n: 'Brow Lamination', p: 85 },
       { n: 'Lash Lift', p: 95 },
       { n: 'Ombré Microblading', p: 350 }
@@ -131,6 +133,8 @@ export default function App() {
   // Check-in Form state
   const [ciName, setCiName] = useState<string>('');
   const [ciPhone, setCiPhone] = useState<string>('');
+  const [ciTransactionType, setCiTransactionType] = useState<'service' | 'gift-card'>('service');
+  const [ciGiftRecipientName, setCiGiftRecipientName] = useState<string>('');
   const [ciSel, setCiSel] = useState<Record<string, boolean>>({});
   const [ciNote, setCiNote] = useState<string>('');
   const [isCheckingIn, setIsCheckingIn] = useState<boolean>(false);
@@ -547,14 +551,23 @@ export default function App() {
     }
 
     setIsCheckingIn(true);
-    const result = await salonApi.createVisit({
-      loc,
-      date: today,
-      name,
-      phone: ciPhone.trim(),
-      services: selectedSvcs,
-      note: ciNote.trim()
-    });
+    const result = ciTransactionType === 'gift-card'
+      ? await salonApi.createGiftCardPurchase({
+          loc,
+          name,
+          phone: ciPhone.trim(),
+          recipientName: ciGiftRecipientName.trim(),
+          services: selectedSvcs,
+          note: ciNote.trim()
+        })
+      : await salonApi.createVisit({
+          loc,
+          date: today,
+          name,
+          phone: ciPhone.trim(),
+          services: selectedSvcs,
+          note: ciNote.trim()
+        });
 
     setIsCheckingIn(false);
     if ('visit' in result) {
@@ -564,6 +577,14 @@ export default function App() {
       setCiSel({});
       setCiNote('');
       showToast(`Thanks ${name}, your order is saved. Please wait for the operator to call you.`);
+    } else if ('success' in result) {
+      setCiName('');
+      setCiPhone('');
+      setCiGiftRecipientName('');
+      setCiSel({});
+      setCiNote('');
+      setCiTransactionType('service');
+      showToast('Your gift-card request is saved separately from the service queue. Our team will follow up.');
     } else {
       showToast(result.error);
     }
@@ -1286,6 +1307,37 @@ export default function App() {
               </label>
 
               <form onSubmit={handleCheckin} className="space-y-5">
+                <fieldset className="space-y-2">
+                  <legend className="block text-xs font-bold uppercase tracking-wider text-[#5B6875]">
+                    What would you like to do?
+                  </legend>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {([
+                      { value: 'service', label: 'Book a service' },
+                      { value: 'gift-card', label: 'Purchase a service gift card' }
+                    ] as const).map(option => (
+                      <label
+                        key={option.value}
+                        className={`flex items-center gap-2 rounded-lg border p-3 text-sm font-semibold cursor-pointer transition-colors ${
+                          ciTransactionType === option.value
+                            ? 'border-[#B3315A] bg-rose-50 text-[#16202A]'
+                            : 'border-[#D9DFE5] bg-white text-[#5B6875] hover:border-rose-200'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="transaction-type"
+                          value={option.value}
+                          checked={ciTransactionType === option.value}
+                          onChange={() => setCiTransactionType(option.value)}
+                          className="h-4 w-4 accent-[#B3315A]"
+                        />
+                        {option.label}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+
                 {/* Name */}
                 <div className="space-y-1.5">
                   <label htmlFor="name-input" className="block text-xs font-bold uppercase tracking-wider text-[#5B6875]">
@@ -1301,6 +1353,23 @@ export default function App() {
                     className="w-full px-4 py-3 bg-[#F2F4F6] border border-[#D9DFE5] rounded-lg text-sm font-medium text-[#16202A] focus:outline-none focus:ring-2 focus:ring-[#B3315A]/30 focus:border-[#B3315A]"
                   />
                 </div>
+
+                {ciTransactionType === 'gift-card' && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="gift-recipient-input" className="block text-xs font-bold uppercase tracking-wider text-[#5B6875]">
+                      Recipient name (optional)
+                    </label>
+                    <input
+                      id="gift-recipient-input"
+                      type="text"
+                      maxLength={100}
+                      value={ciGiftRecipientName}
+                      onChange={event => setCiGiftRecipientName(event.target.value)}
+                      placeholder="Who is this gift for?"
+                      className="w-full px-4 py-3 bg-[#F2F4F6] border border-[#D9DFE5] rounded-lg text-sm font-medium text-[#16202A] focus:outline-none focus:ring-2 focus:ring-[#B3315A]/30 focus:border-[#B3315A]"
+                    />
+                  </div>
+                )}
 
                 <div className="space-y-1.5">
                   <label htmlFor="phone-input" className="block text-xs font-bold uppercase tracking-wider text-[#5B6875]">
@@ -1325,7 +1394,9 @@ export default function App() {
                 {/* Service Chips */}
                 <div className="space-y-2">
                   <label className="block text-xs font-bold uppercase tracking-wider text-[#5B6875]">
-                    Services (pick one or more)
+                    {ciTransactionType === 'gift-card'
+                      ? 'Gift card services (pick one or more)'
+                      : 'Services (pick one or more)'}
                   </label>
                   <div className="flex flex-wrap gap-2.5">
                     {settings.services.map(s => {
@@ -1352,11 +1423,19 @@ export default function App() {
                 </div>
 
                 <div className="flex items-center justify-between border-t border-[#D9DFE5] pt-3 text-sm">
-                  <span className="font-semibold text-[#5B6875]">Order total</span>
+                  <span className="font-semibold text-[#5B6875]">
+                    {ciTransactionType === 'gift-card' ? 'Gift card value' : 'Order total'}
+                  </span>
                   <span className="font-bold text-[#16202A]">
                     {money(settings.services.filter(service => ciSel[service.n]).reduce((total, service) => total + servicePrice(service, loc), 0))}
                   </span>
                 </div>
+
+                {ciTransactionType === 'gift-card' && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    Gift-card requests are saved separately and will not appear in the service queue. Our team will follow up to complete the purchase.
+                  </p>
+                )}
 
                 {/* Optional Note */}
                 <div className="space-y-1.5">
@@ -1380,7 +1459,9 @@ export default function App() {
                     disabled={isCheckingIn}
                     className="px-8 py-3.5 bg-[#B3315A] hover:bg-[#9B254A] text-white text-base font-bold rounded-lg shadow-sm transition-all cursor-pointer disabled:opacity-50"
                   >
-                    {isCheckingIn ? 'Placing order...' : 'Place order & check in'}
+                    {isCheckingIn
+                      ? (ciTransactionType === 'gift-card' ? 'Saving gift-card request...' : 'Placing order...')
+                      : (ciTransactionType === 'gift-card' ? 'Submit gift-card request' : 'Place order & check in')}
                   </button>
                 </div>
               </form>

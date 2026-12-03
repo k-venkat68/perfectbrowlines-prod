@@ -51,6 +51,19 @@ export interface IVisitDoc {
   cancellationReason?: string;
 }
 
+interface IGiftCardPurchaseDoc {
+  id: string;
+  loc: number;
+  date: string;
+  buyerName: string;
+  buyerPhone: string;
+  recipientName: string;
+  services: string[];
+  note: string;
+  amount: number;
+  ts: number;
+}
+
 const VisitSchema = new mongoose.Schema({
   id: { type: String, required: true, unique: true },
   loc: { type: Number, required: true, index: true },
@@ -72,6 +85,19 @@ const VisitSchema = new mongoose.Schema({
 }, { timestamps: true, collection: 'visits' });
 VisitSchema.index({ loc: 1, date: 1, ts: 1 });
 VisitSchema.index({ date: 1, loc: 1, ts: 1 });
+
+const GiftCardPurchaseSchema = new mongoose.Schema({
+  id: { type: String, required: true, unique: true },
+  loc: { type: Number, required: true, index: true },
+  date: { type: String, required: true, index: true },
+  buyerName: { type: String, required: true },
+  buyerPhone: { type: String, default: '' },
+  recipientName: { type: String, default: '' },
+  services: [{ type: String }],
+  note: { type: String, default: '' },
+  amount: { type: Number, required: true },
+  ts: { type: Number, default: () => Date.now() }
+}, { timestamps: true, collection: 'giftcardpurchases' });
 
 export interface IClosingDoc {
   id: string; // e.g. "0_2026-11-04"
@@ -151,6 +177,8 @@ const StaffCredentialSchema = new mongoose.Schema<IStaffCredential>({
 }, { timestamps: true, collection: 'staffcredentials', autoIndex: false });
 
 export const Visit = mongoose.models.Visit || mongoose.model('Visit', VisitSchema);
+const GiftCardPurchase = mongoose.models.GiftCardPurchase ||
+  mongoose.model<IGiftCardPurchaseDoc>('GiftCardPurchase', GiftCardPurchaseSchema);
 export const Closing = mongoose.models.Closing || mongoose.model('Closing', ClosingSchema);
 export const ShopSetting = mongoose.models.ShopSetting || mongoose.model('ShopSetting', ShopSettingSchema);
 const StaffCredential = mongoose.models.StaffCredential ||
@@ -168,15 +196,17 @@ const DEFAULT_SETTINGS = {
     { n: 'Upper lip', p: 7 },
     { n: 'Chin', p: 7 },
     { n: 'Forehead', p: 7 },
-    { n: 'Sideburns', p: 8 },
+    { n: 'Sideburns', p: 7 },
     { n: 'Full face', p: 40 },
+    { n: 'Full face no eyebrows', p: 28 },
+    { n: 'Cheeks', p: 10 },
     { n: 'Brow Lamination', p: 85 },
     { n: 'Lash Lift', p: 95 },
     { n: 'Ombré Microblading', p: 350 }
   ]
 };
 
-const operationalModels = [Visit, Closing, ShopSetting, StaffCredential];
+const operationalModels = [Visit, GiftCardPurchase, Closing, ShopSetting, StaffCredential];
 
 async function initializeMongoDatabase(): Promise<void> {
   const db = mongoose.connection.db;
@@ -243,6 +273,32 @@ async function initializeMongoDatabase(): Promise<void> {
     { $setOnInsert: { ...DEFAULT_SETTINGS } },
     { upsert: true }
   );
+  const shopSettings = await ShopSetting.findOne({ id: 'shop' });
+  if (shopSettings) {
+    let servicesChanged = false;
+    for (const defaultService of DEFAULT_SETTINGS.services) {
+      const existingService = shopSettings.services.find((service: IShopService) => service.n === defaultService.n);
+      if (!existingService) {
+        shopSettings.services.push(defaultService);
+        servicesChanged = true;
+      } else if (defaultService.n === 'Sideburns') {
+        if (existingService.p !== defaultService.p) {
+          existingService.p = defaultService.p;
+          servicesChanged = true;
+        }
+        for (const location of Object.keys(existingService.locationPrices || {})) {
+          if (existingService.locationPrices?.[location] !== defaultService.p) {
+            existingService.locationPrices[location] = defaultService.p;
+            servicesChanged = true;
+          }
+        }
+      }
+    }
+    if (servicesChanged) {
+      shopSettings.markModified('services');
+      await shopSettings.save();
+    }
+  }
   await seedStaffCredentials();
   const salaryCleanup = await StaffCredential.collection.updateMany(
     { monthlySalary: { $exists: true } },
@@ -846,6 +902,66 @@ app.post('/api/v1/visits', async (req, res) => {
   } catch (err) {
     console.error('[MongoDB visit create error]:', err);
     return res.status(500).json({ success: false, error: 'Could not save your order. Please try again.' });
+  }
+});
+
+app.post('/api/v1/gift-card-purchases', async (req, res) => {
+  const { loc, name, phone, recipientName, services, note } = req.body;
+  const buyerName = typeof name === 'string' ? name.trim() : '';
+  const buyerPhone = typeof phone === 'string' ? phone.trim() : '';
+  const giftRecipientName = typeof recipientName === 'string' ? recipientName.trim() : '';
+  const selectedLocation = Number(loc);
+  const digitsOnlyPhone = buyerPhone.replace(/\D/g, '');
+
+  if (!buyerName) {
+    return res.status(400).json({ success: false, error: 'Name is required.' });
+  }
+  if (buyerName.length > 100 || giftRecipientName.length > 100) {
+    return res.status(400).json({ success: false, error: 'Names must be 100 characters or fewer.' });
+  }
+  if (buyerPhone && !/^[2-9]\d{2}[2-9]\d{6}$/.test(digitsOnlyPhone)) {
+    return res.status(400).json({ success: false, error: 'Enter a valid 10-digit US phone number.' });
+  }
+  if (!Number.isInteger(selectedLocation) || (selectedLocation !== 0 && selectedLocation !== 1)) {
+    return res.status(400).json({ success: false, error: 'Select a valid studio location.' });
+  }
+  if (!Array.isArray(services) || services.length === 0 || services.some(service => typeof service !== 'string')) {
+    return res.status(400).json({ success: false, error: 'Choose at least one gift-card service.' });
+  }
+  if (!isMongoReady()) {
+    return res.status(503).json({ success: false, error: 'MongoDB is unavailable. The gift-card request was not saved.' });
+  }
+
+  const allowedServices = new Map(memorySettings.services.map(service => [
+    service.n,
+    service.locationPrices?.[String(selectedLocation)] ?? service.p
+  ]));
+  if (services.some((service: string) => !allowedServices.has(service))) {
+    return res.status(400).json({ success: false, error: 'One or more selected services are unavailable.' });
+  }
+  const amount = services.reduce(
+    (total: number, service: string) => total + (allowedServices.get(service) || 0),
+    0
+  );
+  const purchase: IGiftCardPurchaseDoc = {
+    id: `gc-${randomUUID()}`,
+    loc: selectedLocation,
+    date: dayStr(),
+    buyerName,
+    buyerPhone,
+    recipientName: giftRecipientName,
+    services,
+    note: typeof note === 'string' ? note.trim().slice(0, 500) : '',
+    amount: Math.round(amount * 100) / 100,
+    ts: Date.now()
+  };
+
+  try {
+    await GiftCardPurchase.create(purchase);
+    return res.status(201).json({ success: true, purchase });
+  } catch (err) {
+    console.error('[MongoDB gift-card purchase create error]:', err);
+    return res.status(500).json({ success: false, error: 'Could not save your gift-card request. Please try again.' });
   }
 });
 

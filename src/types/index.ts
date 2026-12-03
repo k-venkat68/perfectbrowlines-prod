@@ -33,6 +33,15 @@ export interface VisitItem {
   cancellationReason?: string;
 }
 
+export interface GiftCardPurchaseRequest {
+  loc: number;
+  name: string;
+  phone: string;
+  recipientName: string;
+  services: string[];
+  note: string;
+}
+
 export interface ClosingRecord {
   id: string;
   loc: number;
