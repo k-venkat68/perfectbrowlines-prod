@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'crypto';
+import { getBusinessDateString } from './dateUtils';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -344,15 +345,6 @@ async function initializeMongoDatabase(): Promise<void> {
   await Visit.updateMany({ phone: { $exists: false } }, { $set: { phone: '' } });
   console.log('[MongoDB] Operational collections, indexes, and default shop settings are ready.');
 }
-
-function dayStr(d?: Date): string {
-  d = d || new Date();
-  const m = d.getMonth() + 1;
-  const x = d.getDate();
-  return `${d.getFullYear()}-${m < 10 ? '0' : ''}${m}-${x < 10 ? '0' : ''}${x}`;
-}
-
-const today = dayStr();
 
 let memorySettings: Omit<IShopSettingDoc, 'id'> = { ...DEFAULT_SETTINGS };
 
@@ -806,10 +798,6 @@ app.post('/api/v1/auth/logout', (req, res) => {
 // VISITS API (Check-in, Live Queue, Billing, Served Today)
 // -----------------------------------------------------------------------------
 
-function getUtcDateString(date: Date): string {
-  return date.toISOString().slice(0, 10);
-}
-
 function getDateMonthsAgo(date: Date, months: number): string {
   const target = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
   target.setUTCMonth(target.getUTCMonth() - months);
@@ -817,7 +805,7 @@ function getDateMonthsAgo(date: Date, months: number): string {
     Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)
   ).getUTCDate();
   target.setUTCDate(Math.min(date.getUTCDate(), lastDayOfTargetMonth));
-  return getUtcDateString(target);
+  return target.toISOString().slice(0, 10);
 }
 
 // GET /api/v1/visits?date=YYYY-MM-DD or all
@@ -833,8 +821,8 @@ app.get('/api/v1/visits', async (req, res) => {
   try {
     const query: Record<string, unknown> = {};
     const isOperator = session.role === 'LOCATION_OPERATOR';
-    const today = getUtcDateString(new Date());
-    const operatorDataStart = getDateMonthsAgo(new Date(), 2);
+    const today = getBusinessDateString();
+    const operatorDataStart = getDateMonthsAgo(new Date(`${today}T00:00:00.000Z`), 2);
 
     if (date && !isOperator) query.date = date;
     if (session.role === 'LOCATION_OPERATOR') {
@@ -915,7 +903,7 @@ app.post('/api/v1/visits', async (req, res) => {
   const newVisit: IVisitDoc = {
     id: 'v-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
     loc: selectedLocation,
-    date: dayStr(),
+    date: getBusinessDateString(),
     name: normalizedName,
     phone: normalizedPhone,
     services,
@@ -980,7 +968,7 @@ app.post('/api/v1/gift-card-purchases', async (req, res) => {
   const purchase: IGiftCardPurchaseDoc = {
     id: `gc-${randomUUID()}`,
     loc: selectedLocation,
-    date: dayStr(),
+    date: getBusinessDateString(),
     buyerName,
     buyerPhone,
     recipientName: giftRecipientName,
