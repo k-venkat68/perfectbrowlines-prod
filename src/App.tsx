@@ -110,10 +110,8 @@ export default function App() {
       { n: 'Sideburns', p: 7 },
       { n: 'Full face', p: 40 },
       { n: 'Full face no eyebrows', p: 28 },
-      { n: 'Cheeks', p: 10 },
-      { n: 'Brow Lamination', p: 85 },
-      { n: 'Lash Lift', p: 95 },
-      { n: 'Ombré Microblading', p: 350 }
+      { n: 'Cheeks', p: 10 }
+     
     ]
   });
   const [pricingLocked, setPricingLocked] = useState(true);
