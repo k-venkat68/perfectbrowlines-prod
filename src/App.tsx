@@ -2460,16 +2460,19 @@ export default function App() {
                             </div>
                             <div>
                               <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-2xl font-extrabold font-mono text-[#B3315A]">{money(location.sales)}</span>
+                                <span className="text-xs font-semibold text-[#5B6875]">Service sales</span>
                                 {analyticsLocation === 'all' && (
                                   <span className="text-[11px] font-semibold text-[#5B6875]">{salesShare}% of sales</span>
                                 )}
                               </div>
+                              <div className="text-2xl font-extrabold font-mono text-[#B3315A]">{money(location.sales)}</div>
                               <div className="h-1.5 mt-2 rounded-full bg-[#F2F4F6] overflow-hidden">
                                 <div className="h-full rounded-full bg-[#B3315A]" style={{ width: `${salesShare}%` }} />
                               </div>
                             </div>
                             <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-[#E9EDF1] pt-3 text-xs">
+                              <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Gross total</span><strong>{money(location.cash + location.credit)}</strong></div>
+                              <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Card transactions total</span><strong>{money(location.creditTotal)}</strong></div>
                               <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Clients served</span><strong>{location.n}</strong></div>
                               <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Waiting</span><strong>{location.waiting}</strong></div>
                               <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Tips</span><strong>{money(location.tips)}</strong></div>
