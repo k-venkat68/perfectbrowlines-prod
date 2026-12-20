@@ -2446,8 +2446,10 @@ export default function App() {
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 items-stretch gap-3">
                       {analyticsLocationStats.map(location => {
-                        const salesShare = analyticsAllStats.sales > 0
-                          ? Math.round((location.sales / analyticsAllStats.sales) * 100)
+                        const grossTotal = location.cash + location.credit;
+                        const allLocationsGrossTotal = analyticsAllStats.cash + analyticsAllStats.credit;
+                        const salesShare = allLocationsGrossTotal > 0
+                          ? Math.round((grossTotal / allLocationsGrossTotal) * 100)
                           : 0;
                         return (
                           <article key={location.location} className="flex h-full flex-col rounded-xl border border-[#D9DFE5] p-4 space-y-3">
@@ -2465,14 +2467,13 @@ export default function App() {
                                   <span className="text-[11px] font-semibold text-[#5B6875]">{salesShare}% of sales</span>
                                 )}
                               </div>
-                              <div className="text-2xl font-extrabold font-mono text-[#B3315A]">{money(location.sales)}</div>
+                              <div className="text-2xl font-extrabold font-mono text-[#B3315A]">{money(grossTotal)}</div>
                               <div className="h-1.5 mt-2 rounded-full bg-[#F2F4F6] overflow-hidden">
                                 <div className="h-full rounded-full bg-[#B3315A]" style={{ width: `${salesShare}%` }} />
                               </div>
                             </div>
                             <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-[#E9EDF1] pt-3 text-xs">
-                              <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Gross total</span><strong>{money(location.cash + location.credit)}</strong></div>
-                              <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Card transactions total</span><strong>{money(location.creditTotal)}</strong></div>
+                              <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Card transactions fee total</span><strong>{money(location.cardFees)}</strong></div>
                               <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Clients served</span><strong>{location.n}</strong></div>
                               <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Waiting</span><strong>{location.waiting}</strong></div>
                               <div className="flex justify-between gap-2"><span className="text-[#5B6875]">Tips</span><strong>{money(location.tips)}</strong></div>
