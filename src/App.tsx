@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { VisitItem, ClosingRecord, ShopSettings, SalonUser, GiftCardPurchaseItem } from './types';
 import { salonApi } from './api/salonApi';
 import { StaffLoginModal } from './components/StaffLoginModal';
+import { calculateSalesTotals } from './reporting';
 import { motion, useReducedMotion } from 'motion/react';
 import {
   TrendingUp,
@@ -149,6 +150,9 @@ export default function App() {
     giftCardBalance: number | null;
   }>>({});
   const [giftCardPurchases, setGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
+  const [overviewGiftCardPurchases, setOverviewGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
+  const [reportGiftCardPurchases, setReportGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
+  const [analyticsGiftCardPurchases, setAnalyticsGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
   const [giftCardPaymentMethods, setGiftCardPaymentMethods] = useState<Record<string, 'cash' | 'card'>>({});
   const [activatingGiftCardId, setActivatingGiftCardId] = useState<string | null>(null);
   const [validatingGiftCardId, setValidatingGiftCardId] = useState<string | null>(null);
@@ -206,6 +210,9 @@ export default function App() {
       setWeekVisits([]);
       setMonthVisits([]);
       setAnalyticsVisits([]);
+      setOverviewGiftCardPurchases([]);
+      setAnalyticsGiftCardPurchases([]);
+      setReportGiftCardPurchases([]);
     } catch (err) {
       console.error('[App] Sign out failed', err);
       showToast('Could not sign out. Please try again.');
@@ -278,7 +285,12 @@ export default function App() {
         const weekVs = await salonApi.fetchVisits({ from: fromDate, to: today });
         setWeekVisits(weekVs);
         const monthStart = `${today.slice(0, 7)}-01`;
-        setMonthVisits(await salonApi.fetchVisits({ from: monthStart, to: today }));
+        const [monthVs, overviewGiftCards] = await Promise.all([
+          salonApi.fetchVisits({ from: monthStart, to: today }),
+          salonApi.fetchGiftCardPurchases({ from: monthStart, to: today })
+        ]);
+        setMonthVisits(monthVs);
+        setOverviewGiftCardPurchases(overviewGiftCards);
         setClosings(currentUser.role === 'SUPER_ADMIN' ? await salonApi.fetchClosings() : []);
         setGiftCardPurchases(await salonApi.fetchGiftCardPurchases());
       } else {
@@ -287,6 +299,7 @@ export default function App() {
         setMonthVisits([]);
         setClosings([]);
         setGiftCardPurchases([]);
+        setOverviewGiftCardPurchases([]);
       }
       return health.mongodb?.readyState === 1 && s !== null;
     } catch (err) {
@@ -345,19 +358,31 @@ export default function App() {
         { from: analyticsDateRange.from, to: analyticsDateRange.to },
         { strict: true }
       );
+      const analyticsGiftCardRequest = salonApi.fetchGiftCardPurchases({
+        from: analyticsDateRange.from,
+        to: analyticsDateRange.to
+      });
       const reportRequest = currentUser?.role === 'SUPER_ADMIN'
         ? reportFrom <= reportDate
-          ? salonApi.fetchVisits({ from: reportFrom, to: reportDate }, { strict: true })
-          : Promise.resolve([])
+          ? Promise.all([
+              salonApi.fetchVisits({ from: reportFrom, to: reportDate }, { strict: true }),
+              salonApi.fetchGiftCardPurchases({ from: reportFrom, to: reportDate })
+            ])
+          : Promise.resolve([[], []] as [VisitItem[], GiftCardPurchaseItem[]])
         : Promise.resolve(null);
-      const [baseDataLoaded, analyticsResults, reportResults] = await Promise.all([
+      const [baseDataLoaded, analyticsResults, analyticsGiftCardResults, reportResults] = await Promise.all([
         loadData(),
         analyticsRequest,
+        analyticsGiftCardRequest,
         reportRequest
       ]);
 
       setAnalyticsVisits(analyticsResults);
-      if (reportResults) setReportVisitsForDate(reportResults);
+      setAnalyticsGiftCardPurchases(analyticsGiftCardResults);
+      if (reportResults) {
+        setReportVisitsForDate(reportResults[0]);
+        setReportGiftCardPurchases(reportResults[1]);
+      }
 
       if (!baseDataLoaded) {
         showToast('Some data could not be refreshed. Check the connection and try again.');
@@ -375,7 +400,7 @@ export default function App() {
   useEffect(() => {
     if (!currentUser || analyticsDateRange.from > analyticsDateRange.to) {
       setAnalyticsVisits([]);
-      setGiftCardPurchases([]);
+      setAnalyticsGiftCardPurchases([]);
       return;
     }
 
@@ -385,7 +410,14 @@ export default function App() {
         from: analyticsDateRange.from,
         to: analyticsDateRange.to
       });
-      if (active) setAnalyticsVisits(results);
+      const giftCardResults = await salonApi.fetchGiftCardPurchases({
+        from: analyticsDateRange.from,
+        to: analyticsDateRange.to
+      });
+      if (active) {
+        setAnalyticsVisits(results);
+        setAnalyticsGiftCardPurchases(giftCardResults);
+      }
     };
 
     refreshAnalytics();
@@ -424,16 +456,23 @@ export default function App() {
   useEffect(() => {
     if (currentUser?.role !== 'SUPER_ADMIN' || reportFrom > reportDate) {
       setReportVisitsForDate([]);
+      setReportGiftCardPurchases([]);
       return;
     }
 
     let active = true;
-    const loadReportVisits = async () => {
-      const results = await salonApi.fetchVisits({ from: reportFrom, to: reportDate });
-      if (active) setReportVisitsForDate(results);
+    const loadReportData = async () => {
+      const [visitsResult, giftCardResult] = await Promise.all([
+        salonApi.fetchVisits({ from: reportFrom, to: reportDate }),
+        salonApi.fetchGiftCardPurchases({ from: reportFrom, to: reportDate })
+      ]);
+      if (active) {
+        setReportVisitsForDate(visitsResult);
+        setReportGiftCardPurchases(giftCardResult);
+      }
     };
 
-    loadReportVisits();
+    loadReportData();
     return () => {
       active = false;
     };
@@ -447,6 +486,10 @@ export default function App() {
     () => reportVisitsForDate.filter(visit => reportLocs.includes(visit.loc)).sort((a, b) => a.ts - b.ts),
     [reportVisitsForDate, reportLocs]
   );
+  const reportGiftCardSales = useMemo(
+    () => reportGiftCardPurchases.filter(purchase => reportLocs.includes(purchase.loc)),
+    [reportGiftCardPurchases, reportLocs]
+  );
   const filteredReportVisits = useMemo(() => {
     const query = reportSearch.trim().toLocaleLowerCase();
     if (!query) return reportVisits;
@@ -455,15 +498,22 @@ export default function App() {
         .some(value => value.toLocaleLowerCase().includes(query))
     );
   }, [reportSearch, reportVisits]);
+  const filteredReportGiftCardSales = useMemo(() => {
+    const query = reportSearch.trim().toLocaleLowerCase();
+    if (!query) return reportGiftCardSales;
+    return reportGiftCardSales.filter(purchase =>
+      [purchase.buyerName, purchase.buyerPhone, purchase.recipientName, purchase.services.join(' ')]
+        .some(value => value.toLocaleLowerCase().includes(query))
+    );
+  }, [reportSearch, reportGiftCardSales]);
   const reportRangeValid = reportFrom <= reportDate;
 
   // Stats calculation
-  const computeStats = (vs: VisitItem[]) => {
-    let sales = 0;
+  const computeStats = (vs: VisitItem[], purchases: GiftCardPurchaseItem[] = []) => {
+    const salesTotals = calculateSalesTotals(vs, purchases);
     let cash = 0;
     let credit = 0;
     let tips = 0;
-    let giftCardRedemptions = 0;
     let cardFees = 0;
     let tipCash = 0;
     let tipCredit = 0;
@@ -484,13 +534,11 @@ export default function App() {
         const a = Number(v.amount) || 0;
         const fee = visitCardFee(v);
         const t = Number(v.tip) || 0;
-        const giftCardAmount = Math.min(a, Math.max(0, Number(v.giftCardAmount) || 0));
+        const giftCardAmount = Math.min(a, Math.max(0, Number(v.giftCardAmount) || (v.pay === 'gift-card' ? a : 0)));
         const remainingServiceAmount = a - giftCardAmount;
         const tipPaymentMethod = v.tipPay || (v.pay === 'gift-card' ? 'cash' : v.pay);
-        sales += a;
         tips += t;
         cardFees += fee;
-        giftCardRedemptions += giftCardAmount;
         if (tipPaymentMethod === 'cash') {
           cash += remainingServiceAmount;
           tipCash += t;
@@ -503,24 +551,41 @@ export default function App() {
         const emp = v.employee || 'Unassigned';
         if (!by[emp]) by[emp] = { n: 0, sales: 0, tips: 0 };
         by[emp].n++;
-        by[emp].sales += a;
+        by[emp].sales += a - giftCardAmount;
         by[emp].tips += t;
+      }
+    });
+
+    purchases.forEach(purchase => {
+      if (
+        (purchase.status !== 'active' && purchase.status !== 'redeemed') ||
+        !purchase.paidDate ||
+        !purchase.paymentMethod
+      ) return;
+      const amount = Number(purchase.amount) || 0;
+      if (purchase.paymentMethod === 'cash') {
+        cash += amount;
+        cashTotal += amount;
+      } else {
+        credit += amount;
+        creditTotal += amount;
       }
     });
 
     return {
       n: countDone,
-      sales,
+      sales: salesTotals.sales,
+      giftCardSales: salesTotals.giftCardSales,
       cash,
       credit,
       cardFees,
       tips,
-      giftCardRedemptions,
+      giftCardRedemptions: salesTotals.giftCardRedemptions,
       tipCash,
       tipCredit,
       cashTotal,
       creditTotal,
-      collectedTotal: cashTotal + creditTotal + giftCardRedemptions,
+      collectedTotal: cashTotal + creditTotal,
       waiting,
       inService,
       cancelled,
@@ -528,7 +593,10 @@ export default function App() {
     };
   };
 
-  const reportStats = useMemo(() => computeStats(filteredReportVisits), [filteredReportVisits]);
+  const reportStats = useMemo(
+    () => computeStats(filteredReportVisits, filteredReportGiftCardSales),
+    [filteredReportVisits, filteredReportGiftCardSales]
+  );
   const selectedClosings = useMemo(
     () => reportLocs.map(location => closings.find(closing => closing.id === `${location}_${reportDate}`) || null),
     [closings, reportDate, reportLocs]
@@ -822,6 +890,7 @@ export default function App() {
       date: reportDate,
       customers: reportStats.n,
       sales: Math.round(reportStats.sales * 100) / 100,
+      giftCardSales: Math.round(reportStats.giftCardSales * 100) / 100,
       cash: Math.round(reportStats.cash * 100) / 100,
       credit: Math.round(reportStats.credit * 100) / 100,
       tips: Math.round(reportStats.tips * 100) / 100,
@@ -1005,6 +1074,7 @@ export default function App() {
       `${reportLocationLabel} - ${reportFrom} through ${reportDate}`,
       `Customers served: ${st.n}`,
       `Total sales: ${money(st.sales)}`,
+      `Gift-card sales: ${money(st.giftCardSales)}`,
       `Cash sales: ${money(st.cash)}`,
       `Card sales: ${money(st.credit)}`,
       `Gift-card redemptions: ${money(st.giftCardRedemptions)}`,
@@ -1017,6 +1087,10 @@ export default function App() {
       'Client records:',
       ...filteredReportVisits.map(visit =>
         `  ${visit.date} · ${visit.name} · ${visit.phone || 'No phone'} · ${visit.services.join(', ')} · ${money(visit.amount)} · tip ${money(visit.tip)} · ${visitPaymentLabel(visit)} · ${visit.status}${visit.status === 'done' ? ` · collected ${money(visitCollectedTotal(visit))}` : ''}${visit.status === 'cancelled' ? ` · Reason: ${visit.cancellationReason || 'Not recorded'}` : ''}`
+      ),
+      'Gift-card purchases:',
+      ...filteredReportGiftCardSales.map(purchase =>
+        `  ${purchase.paidDate} · ${purchase.buyerName} · ${purchase.services.join(', ')} · ${money(purchase.amount)} · ${purchase.paymentMethod} · paid`
       ),
       cl && cl.counted != null ? `Cash counted: ${money(cl.counted)} (expected ${money(st.cash + st.tipCash)})` : ''
     ].filter(Boolean);
@@ -1047,6 +1121,23 @@ export default function App() {
         visit.status === 'done' ? visitCollectedTotal(visit) : '',
         visit.employee,
         visit.status
+      ]),
+      ...filteredReportGiftCardSales.map(purchase => [
+        purchase.paidDate || '',
+        purchase.activatedAt
+          ? new Date(purchase.activatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+          : '',
+        locName(purchase.loc),
+        purchase.buyerName,
+        purchase.buyerPhone,
+        `Gift card: ${purchase.services.join(', ')}`,
+        purchase.amount,
+        '',
+        purchase.paymentMethod || '',
+        0,
+        purchase.amount,
+        purchase.activatedBy || '',
+        'paid'
       ])
     ];
     const csv = `\uFEFF${rows.map(row => row.map(csvValue).join(',')).join('\r\n')}`;
@@ -1138,43 +1229,79 @@ export default function App() {
   };
 
   // Overall Today Stats
-  const todayAllStats = useMemo(() => computeStats(visits), [visits]);
+  const todayGiftCardSales = useMemo(
+    () => overviewGiftCardPurchases.filter(purchase => purchase.paidDate === today),
+    [overviewGiftCardPurchases, today]
+  );
+  const todayAllStats = useMemo(
+    () => computeStats(visits, todayGiftCardSales),
+    [visits, todayGiftCardSales]
+  );
   const periodInsights = useMemo(() => {
     const periods = [
-      { period: 'Daily', range: 'Today', records: visits },
-      { period: 'Weekly', range: 'Last 7 days', records: weekVisits },
-      { period: 'Monthly', range: 'Month to date', records: monthVisits }
+      { period: 'Daily', range: 'Today', from: today, to: today, records: visits },
+      { period: 'Weekly', range: 'Last 7 days', from: addDays(today, -6), to: today, records: weekVisits },
+      { period: 'Monthly', range: 'Month to date', from: `${today.slice(0, 7)}-01`, to: today, records: monthVisits }
     ];
-    return periods.flatMap(({ period, range, records }) => {
+    return periods.flatMap(({ period, range, from, to, records }) => {
+      const purchases = overviewGiftCardPurchases.filter(purchase =>
+        Boolean(purchase.paidDate && purchase.paidDate >= from && purchase.paidDate <= to)
+      );
       const scopes = [
-        { location: locName(0), visits: records.filter(visit => visit.loc === 0) },
-        { location: locName(1), visits: records.filter(visit => visit.loc === 1) },
-        { location: 'All locations', visits: records }
+        {
+          location: locName(0),
+          visits: records.filter(visit => visit.loc === 0),
+          purchases: purchases.filter(purchase => purchase.loc === 0)
+        },
+        {
+          location: locName(1),
+          visits: records.filter(visit => visit.loc === 1),
+          purchases: purchases.filter(purchase => purchase.loc === 1)
+        },
+        { location: 'All locations', visits: records, purchases }
       ];
       return scopes.map(scope => ({
         period,
         range,
         location: scope.location,
         orders: scope.visits.length,
-        ...computeStats(scope.visits)
+        ...computeStats(scope.visits, scope.purchases)
       }));
     });
-  }, [visits, weekVisits, monthVisits, settings.locations]);
+  }, [visits, weekVisits, monthVisits, overviewGiftCardPurchases, settings.locations, today]);
   const analyticsScopedVisits = useMemo(
     () => analyticsLocation === 'all'
       ? analyticsVisits
       : analyticsVisits.filter(visit => visit.loc === Number(analyticsLocation)),
     [analyticsVisits, analyticsLocation]
   );
-  const analyticsAllStats = useMemo(() => computeStats(analyticsVisits), [analyticsVisits]);
-  const analyticsStats = useMemo(() => computeStats(analyticsScopedVisits), [analyticsScopedVisits]);
+  const analyticsScopedGiftCardSales = useMemo(
+    () => analyticsLocation === 'all'
+      ? analyticsGiftCardPurchases
+      : analyticsGiftCardPurchases.filter(purchase => purchase.loc === Number(analyticsLocation)),
+    [analyticsGiftCardPurchases, analyticsLocation]
+  );
+  const analyticsAllStats = useMemo(
+    () => computeStats(analyticsVisits, analyticsGiftCardPurchases),
+    [analyticsVisits, analyticsGiftCardPurchases]
+  );
+  const analyticsStats = useMemo(
+    () => computeStats(analyticsScopedVisits, analyticsScopedGiftCardSales),
+    [analyticsScopedVisits, analyticsScopedGiftCardSales]
+  );
   const analyticsLocationStats = useMemo(() => settings.locations
     .map((name, location) => {
       const locationVisits = analyticsVisits.filter(visit => visit.loc === location);
-      return { location, name, orders: locationVisits.length, ...computeStats(locationVisits) };
+      const locationGiftCardSales = analyticsGiftCardPurchases.filter(purchase => purchase.loc === location);
+      return {
+        location,
+        name,
+        orders: locationVisits.length,
+        ...computeStats(locationVisits, locationGiftCardSales)
+      };
     })
     .filter(location => analyticsLocation === 'all' || location.location === Number(analyticsLocation)),
-  [analyticsVisits, analyticsLocation, settings.locations]);
+  [analyticsVisits, analyticsGiftCardPurchases, analyticsLocation, settings.locations]);
   const analyticsStaffStats = useMemo(
     () => Object.entries(analyticsStats.by).sort(([, a], [, b]) => b.sales - a.sales),
     [analyticsStats]
@@ -1183,17 +1310,31 @@ export default function App() {
     () => analyticsVisits.filter(visit => visit.loc === loc && visit.employee === currentUser?.fullName),
     [analyticsVisits, currentUser?.fullName, loc]
   );
-  const operatorAnalyticsStats = useMemo(() => computeStats(operatorAnalyticsVisits), [operatorAnalyticsVisits]);
+  const operatorAnalyticsGiftCardSales = useMemo(
+    () => analyticsGiftCardPurchases.filter(purchase =>
+      purchase.loc === loc && purchase.activatedBy === currentUser?.fullName
+    ),
+    [analyticsGiftCardPurchases, currentUser?.fullName, loc]
+  );
+  const operatorAnalyticsStats = useMemo(
+    () => computeStats(operatorAnalyticsVisits, operatorAnalyticsGiftCardSales),
+    [operatorAnalyticsVisits, operatorAnalyticsGiftCardSales]
+  );
   const overviewPnl = useMemo(() => {
     const completedVisits = weekVisits.filter(visit => visit.status === 'done');
-    const grossSales = completedVisits.reduce((total, visit) => total + (Number(visit.amount) || 0), 0);
+    const grossSales = computeStats(
+      completedVisits,
+      overviewGiftCardPurchases.filter(purchase =>
+        purchase.paidDate && purchase.paidDate >= addDays(today, -6) && purchase.paidDate <= today
+      )
+    ).sales;
     const operatingCostEstimate = Math.round(grossSales * 0.15 * 100) / 100;
     return {
       grossSales,
       completedCount: completedVisits.length,
       operatingCostEstimate
     };
-  }, [weekVisits]);
+  }, [weekVisits, overviewGiftCardPurchases, today]);
   const adminTabs = [
     { id: 'owner', label: 'Overview', Icon: TrendingUp },
     { id: 'analytics', label: 'Analytics', Icon: BarChart3 },
@@ -2046,7 +2187,8 @@ export default function App() {
                             <p className="text-xs text-[#5B6875]">
                               {purchase.buyerPhone || 'No phone provided'}
                               {purchase.recipientName ? ` · For ${purchase.recipientName}` : ''}
-                              {` · ${locName(purchase.loc)} · ${new Date(purchase.ts).toLocaleDateString()}`}
+                              {` · ${locName(purchase.loc)} · Requested ${purchase.date}`}
+                              {purchase.paidDate ? ` · Paid ${purchase.paidDate}` : ''}
                             </p>
                           </div>
                           <span className={`rounded-full px-2 py-1 text-[10px] font-bold uppercase ${
@@ -2251,7 +2393,8 @@ export default function App() {
                 <section className="mx-5 grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {[
                     { label: 'Completed visits', value: operatorAnalyticsStats.n, accent: 'text-[#16202A]' },
-                    { label: 'Service sales', value: money(operatorAnalyticsStats.sales), accent: 'text-[#B3315A]' },
+                    { label: 'Sales', value: money(operatorAnalyticsStats.sales), accent: 'text-[#B3315A]' },
+                    { label: 'Gift-card sales', value: money(operatorAnalyticsStats.giftCardSales), accent: 'text-violet-800' },
                     { label: 'Cash total', value: money(operatorAnalyticsStats.cashTotal), accent: 'text-teal-800' },
                     { label: 'Credit total', value: money(operatorAnalyticsStats.creditTotal), accent: 'text-[#B3315A]' },
                     { label: 'Gift cards redeemed', value: money(operatorAnalyticsStats.giftCardRedemptions), accent: 'text-violet-800' },
@@ -2419,7 +2562,8 @@ export default function App() {
                   {[
                     { label: 'Total visits', value: analyticsScopedVisits.length, accent: 'text-[#16202A]' },
                     { label: 'Clients served', value: analyticsStats.n, accent: 'text-[#16202A]' },
-                    { label: 'Service sales', value: money(analyticsStats.sales), accent: 'text-[#B3315A]' },
+                    { label: 'Total sales', value: money(analyticsStats.sales), accent: 'text-[#B3315A]' },
+                    { label: 'Gift-card sales', value: money(analyticsStats.giftCardSales), accent: 'text-violet-800' },
                     { label: 'Cash total', value: money(analyticsStats.cashTotal), accent: 'text-teal-800' },
                     { label: 'Credit total', value: money(analyticsStats.creditTotal), accent: 'text-[#B3315A]' },
                     { label: 'Gift cards redeemed', value: money(analyticsStats.giftCardRedemptions), accent: 'text-violet-800' },
@@ -2462,7 +2606,7 @@ export default function App() {
                             </div>
                             <div>
                               <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-xs font-semibold text-[#5B6875]">Service sales</span>
+                                <span className="text-xs font-semibold text-[#5B6875]">Total sales</span>
                                 {analyticsLocation === 'all' && (
                                   <span className="text-[11px] font-semibold text-[#5B6875]">{salesShare}% of sales</span>
                                 )}
@@ -2653,6 +2797,12 @@ export default function App() {
                 </div>
 
                 <div className="ln text-xs text-[#5B6875] pl-3">
+                  <span>Gift-card sales</span>
+                  <span className="dots" />
+                  <span className="font-mono">{money(reportStats.giftCardSales)}</span>
+                </div>
+
+                <div className="ln text-xs text-[#5B6875] pl-3">
                   <span>Cash sales</span>
                   <span className="dots" />
                   <span className="font-mono">{money(reportStats.cash)}</span>
@@ -2754,6 +2904,47 @@ export default function App() {
                               </td>
                               <td className="py-2 px-2">{visit.employee || '—'}</td>
                               <td className="py-2 px-2 capitalize text-[#5B6875]">{visit.status.replace('_', ' ')}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+
+                <section className="min-w-0 bg-white border border-[#D9DFE5] rounded-xl p-5 shadow-xs space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-[#16202A]">Gift-card purchases</h3>
+                    <p className="text-xs text-[#5B6875] mt-1">
+                      Paid gift cards are reported on their payment date, not when redeemed for a service.
+                    </p>
+                  </div>
+                  {filteredReportGiftCardSales.length === 0 ? (
+                    <p className="text-xs text-[#5B6875]">
+                      {reportGiftCardSales.length > 0 ? 'No purchases match this customer search.' : 'No paid gift-card purchases in this range.'}
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="complete-grid w-full min-w-[680px] text-xs">
+                        <thead>
+                          <tr className="border-b border-[#D9DFE5] text-left text-[#5B6875] uppercase tracking-wide">
+                            <th className="py-2 pr-3">Paid date</th>
+                            <th className="py-2 px-2">Location</th>
+                            <th className="py-2 px-2">Buyer</th>
+                            <th className="py-2 px-2">Services</th>
+                            <th className="py-2 px-2">Payment</th>
+                            <th className="py-2 px-2 text-right">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E9EDF1]">
+                          {filteredReportGiftCardSales.map(purchase => (
+                            <tr key={purchase.id}>
+                              <td className="py-2 pr-3 whitespace-nowrap">{purchase.paidDate}</td>
+                              <td className="py-2 px-2">{locName(purchase.loc)}</td>
+                              <td className="py-2 px-2 font-semibold text-[#16202A]">{purchase.buyerName}</td>
+                              <td className="py-2 px-2">{purchase.services.join(', ')}</td>
+                              <td className="py-2 px-2 capitalize">{purchase.paymentMethod}</td>
+                              <td className="py-2 px-2 text-right font-mono font-semibold">{money(purchase.amount)}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -2960,7 +3151,8 @@ export default function App() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {[0, 1].map(l => {
                 const locVs = visits.filter(v => v.loc === l);
-                const s = computeStats(locVs);
+                const locGiftCardSales = todayGiftCardSales.filter(purchase => purchase.loc === l);
+                const s = computeStats(locVs, locGiftCardSales);
                 const cl = closings.find(c => c.id === `${l}_${today}`);
 
                 return (
@@ -3120,7 +3312,7 @@ export default function App() {
               <div className="border-b border-[#D9DFE5] pb-3">
                 <h3 className="font-bold text-base text-[#16202A]">Orders &amp; Revenue Insights</h3>
                 <p className="text-xs text-[#5B6875] mt-1">
-                  Daily, weekly, and month-to-date totals for each studio and both studios combined. Revenue includes completed checkouts only.
+                  Daily, weekly, and month-to-date totals for each studio and both studios combined. Gift-card sales are counted when paid, not redeemed.
                 </p>
               </div>
               <div className="overflow-x-auto">
@@ -3133,7 +3325,7 @@ export default function App() {
                       <th className="py-2 px-2 text-right">Completed</th>
                       <th className="py-2 px-2 text-right">Open</th>
                       <th className="py-2 px-2 text-right">Cancelled</th>
-                      <th className="py-2 px-2 text-right">Service sales</th>
+                      <th className="py-2 px-2 text-right">Total sales</th>
                       <th className="py-2 px-2 text-right">Tips</th>
                       <th className="py-2 pl-2 text-right">Collected total</th>
                     </tr>
@@ -3167,11 +3359,11 @@ export default function App() {
             <section className="bg-white border border-[#D9DFE5] rounded-xl p-6 shadow-xs space-y-4">
               <div className="border-b border-[#D9DFE5] pb-3">
                 <h3 className="font-bold text-base text-[#16202A]">Weekly sales overview</h3>
-                <p className="text-xs text-[#5B6875] mt-1">Completed service sales and estimated operating costs for the last 7 days.</p>
+                <p className="text-xs text-[#5B6875] mt-1">Service sales excluding gift-card redemptions, plus paid gift-card sales, and estimated operating costs for the last 7 days.</p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
                 <div className="flex min-h-28 flex-col justify-between p-4 bg-[#F2F4F6] rounded-lg text-center">
-                  <span className="text-[10px] uppercase font-bold text-[#5B6875]">Gross service sales · last 7 days</span>
+                  <span className="text-[10px] uppercase font-bold text-[#5B6875]">Total sales · last 7 days</span>
                   <span className="text-2xl font-bold font-mono tabular-nums text-[#16202A]">{money(overviewPnl.grossSales)}</span>
                   <span className="text-[10px] text-[#5B6875]">{overviewPnl.completedCount} completed treatments</span>
                 </div>

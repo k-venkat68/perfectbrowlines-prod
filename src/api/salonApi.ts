@@ -123,9 +123,18 @@ export const salonApi = {
     }
   },
 
-  async fetchGiftCardPurchases(): Promise<GiftCardPurchaseItem[]> {
+  async fetchGiftCardPurchases(
+    params?: { from: string; to: string }
+  ): Promise<GiftCardPurchaseItem[]> {
     try {
-      const res = await fetch('/api/v1/gift-card-purchases');
+      const search = new URLSearchParams();
+      if (params) {
+        search.set('from', params.from);
+        search.set('to', params.to);
+      }
+      const query = search.toString();
+      const url = `/api/v1/gift-card-purchases${query ? `?${query}` : ''}`;
+      const res = await fetch(url);
       const data = await res.json();
       if (!res.ok || !data.success || !Array.isArray(data.purchases)) {
         console.error('[salonApi] fetch gift-card purchases failed', data.error || res.statusText);

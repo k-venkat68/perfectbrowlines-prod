@@ -60,6 +60,7 @@ export interface GiftCardPurchaseItem {
   giftCode?: string;
   balanceAmount: number;
   paymentMethod?: 'cash' | 'card';
+  paidDate?: string;
   activatedAt?: number;
   activatedBy?: string;
   redemptions: Array<{ visitId: string; loc: number; amount: number; redeemedAt: number }>;
@@ -71,6 +72,7 @@ export interface ClosingRecord {
   date: string;
   customers: number;
   sales: number;
+  giftCardSales?: number;
   cash: number;
   credit: number;
   tips: number;

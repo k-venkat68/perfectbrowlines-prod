@@ -70,6 +70,7 @@ interface IGiftCardPurchaseDoc {
   giftCode?: string;
   balanceAmount: number;
   paymentMethod?: 'cash' | 'card';
+  paidDate?: string;
   activatedAt?: number;
   activatedBy?: string;
   redemptions: Array<{ visitId: string; loc: number; amount: number; redeemedAt: number }>;
@@ -115,6 +116,7 @@ const GiftCardPurchaseSchema = new mongoose.Schema({
   giftCode: { type: String, unique: true, sparse: true, uppercase: true },
   balanceAmount: { type: Number, required: true },
   paymentMethod: { type: String, enum: ['cash', 'card'] },
+  paidDate: { type: String, index: true },
   activatedAt: { type: Number },
   activatedBy: { type: String, default: '' },
   redemptions: [{
@@ -131,6 +133,7 @@ export interface IClosingDoc {
   date: string;
   customers: number;
   sales: number;
+  giftCardSales?: number;
   cash: number;
   credit: number;
   tips: number;
@@ -148,6 +151,7 @@ const ClosingSchema = new mongoose.Schema({
   date: { type: String, required: true, index: true },
   customers: { type: Number, default: 0 },
   sales: { type: Number, default: 0 },
+  giftCardSales: { type: Number, default: 0 },
   cash: { type: Number, default: 0 },
   credit: { type: Number, default: 0 },
   tips: { type: Number, default: 0 },
@@ -303,6 +307,17 @@ async function initializeMongoDatabase(): Promise<void> {
     await GiftCardPurchase.updateOne(
       { _id: purchase._id },
       { $set: { status: 'pending_payment', balanceAmount: purchase.amount, redemptions: [] } }
+    );
+  }
+  const paidGiftCardsMissingDate = await GiftCardPurchase.find({
+    status: { $in: ['active', 'redeemed'] },
+    activatedAt: { $exists: true },
+    paidDate: { $exists: false }
+  }).select('_id activatedAt').lean();
+  for (const purchase of paidGiftCardsMissingDate) {
+    await GiftCardPurchase.updateOne(
+      { _id: purchase._id },
+      { $set: { paidDate: getBusinessDateString(new Date(purchase.activatedAt)) } }
     );
   }
   const shopSettings = await ShopSetting.findOne({ id: 'shop' });
@@ -997,7 +1012,34 @@ app.get('/api/v1/gift-card-purchases', async (req, res) => {
   try {
     const query: Record<string, unknown> = {};
     if (session.role === 'LOCATION_OPERATOR') query.loc = session.loc;
-    const purchases = await GiftCardPurchase.find(query).sort({ ts: -1 }).limit(200).lean();
+    let from = typeof req.query.from === 'string' ? req.query.from : undefined;
+    let to = typeof req.query.to === 'string' ? req.query.to : undefined;
+    const isValidDate = (date: string | undefined) => {
+      if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+      const parsed = new Date(`${date}T00:00:00.000Z`);
+      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+    };
+    if ((from && !isValidDate(from)) || (to && !isValidDate(to))) {
+      return res.status(400).json({ success: false, error: 'Use valid YYYY-MM-DD gift-card report dates.' });
+    }
+    if ((from || to) && (!from || !to || from > to)) {
+      return res.status(400).json({ success: false, error: 'Provide a valid gift-card report date range.' });
+    }
+    if (from && to) {
+      if (session.role === 'LOCATION_OPERATOR') {
+        const today = getBusinessDateString();
+        const operatorDataStart = getDateMonthsAgo(new Date(`${today}T00:00:00.000Z`), 2);
+        from = from < operatorDataStart ? operatorDataStart : from;
+        to = to > today ? today : to;
+        if (from > to) return res.json({ success: true, purchases: [] });
+      }
+      query.status = { $in: ['active', 'redeemed'] };
+      query.paidDate = { $gte: from, $lte: to };
+    }
+    const purchasesQuery = GiftCardPurchase.find(query).sort({ ts: -1 });
+    const purchases = from && to
+      ? await purchasesQuery.lean()
+      : await purchasesQuery.limit(200).lean();
     return res.json({ success: true, purchases });
   } catch (err) {
     console.error('[MongoDB gift-card purchases read error]:', err);
@@ -1019,6 +1061,7 @@ app.post('/api/v1/gift-card-purchases/:id/activate', async (req, res) => {
     const query: Record<string, unknown> = { id: req.params.id, status: 'pending_payment' };
     if (session.role === 'LOCATION_OPERATOR') query.loc = session.loc;
     const giftCode = `PBL-${randomBytes(8).toString('hex').toUpperCase()}`;
+    const activatedAt = Date.now();
     const giftCard = await GiftCardPurchase.findOneAndUpdate(
       query,
       {
@@ -1026,7 +1069,8 @@ app.post('/api/v1/gift-card-purchases/:id/activate', async (req, res) => {
           status: 'active',
           giftCode,
           paymentMethod: req.body.paymentMethod,
-          activatedAt: Date.now(),
+          paidDate: getBusinessDateString(new Date(activatedAt)),
+          activatedAt,
           activatedBy: session.fullName
         }
       },
