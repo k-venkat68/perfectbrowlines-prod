@@ -778,9 +778,37 @@ export default function App() {
     try {
       const result = await salonApi.activateGiftCardPurchase(purchase.id, paymentMethod);
       if ('giftCard' in result) {
+        const paidGiftCard = result.giftCard;
+        const upsertPurchase = (purchases: GiftCardPurchaseItem[]) =>
+          purchases.some(item => item.id === paidGiftCard.id)
+            ? purchases.map(item => item.id === paidGiftCard.id ? paidGiftCard : item)
+            : [paidGiftCard, ...purchases];
+
         setGiftCardPurchases(previous => previous.map(item =>
-          item.id === purchase.id ? result.giftCard : item
+          item.id === purchase.id ? paidGiftCard : item
         ));
+        if (
+          paidGiftCard.paidDate &&
+          paidGiftCard.paidDate >= `${today.slice(0, 7)}-01` &&
+          paidGiftCard.paidDate <= today
+        ) {
+          setOverviewGiftCardPurchases(upsertPurchase);
+        }
+        if (
+          paidGiftCard.paidDate &&
+          paidGiftCard.paidDate >= analyticsDateRange.from &&
+          paidGiftCard.paidDate <= analyticsDateRange.to
+        ) {
+          setAnalyticsGiftCardPurchases(upsertPurchase);
+        }
+        if (
+          currentUser?.role === 'SUPER_ADMIN' &&
+          paidGiftCard.paidDate &&
+          paidGiftCard.paidDate >= reportFrom &&
+          paidGiftCard.paidDate <= reportDate
+        ) {
+          setReportGiftCardPurchases(upsertPurchase);
+        }
         showToast('Payment recorded and gift card activated. Share the code with the purchaser.');
       } else {
         showToast(result.error);
