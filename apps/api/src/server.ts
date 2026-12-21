@@ -1027,7 +1027,10 @@ app.get('/api/v1/gift-card-purchases', async (req, res) => {
     if ((from || to) && (!from || !to || from > to)) {
       return res.status(400).json({ success: false, error: 'Provide a valid gift-card report date range.' });
     }
-    if (from && to) {
+    if (req.query.redeemableOnly === 'true') {
+      query.status = 'active';
+      query.balanceAmount = { $gt: 0 };
+    } else if (from && to) {
       if (session.role === 'LOCATION_OPERATOR') {
         const today = getBusinessDateString();
         const operatorDataStart = getDateMonthsAgo(new Date(`${today}T00:00:00.000Z`), 2);
@@ -1039,7 +1042,7 @@ app.get('/api/v1/gift-card-purchases', async (req, res) => {
       query.paidDate = { $gte: from, $lte: to };
     }
     const purchasesQuery = GiftCardPurchase.find(query).sort({ ts: -1 });
-    const purchases = from && to
+    const purchases = req.query.redeemableOnly === 'true' || (from && to)
       ? await purchasesQuery.lean()
       : await purchasesQuery.limit(200).lean();
     return res.json({ success: true, purchases });

@@ -124,13 +124,17 @@ export const salonApi = {
   },
 
   async fetchGiftCardPurchases(
-    params?: { from: string; to: string }
+    params?: { from: string; to: string } | { redeemableOnly: true }
   ): Promise<GiftCardPurchaseItem[]> {
     try {
       const search = new URLSearchParams();
       if (params) {
-        search.set('from', params.from);
-        search.set('to', params.to);
+        if ('redeemableOnly' in params) {
+          search.set('redeemableOnly', 'true');
+        } else {
+          search.set('from', params.from);
+          search.set('to', params.to);
+        }
       }
       const query = search.toString();
       const url = `/api/v1/gift-card-purchases${query ? `?${query}` : ''}`;

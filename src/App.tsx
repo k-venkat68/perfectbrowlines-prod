@@ -150,6 +150,7 @@ export default function App() {
     giftCardBalance: number | null;
   }>>({});
   const [giftCardPurchases, setGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
+  const [redeemableGiftCards, setRedeemableGiftCards] = useState<GiftCardPurchaseItem[]>([]);
   const [overviewGiftCardPurchases, setOverviewGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
   const [reportGiftCardPurchases, setReportGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
   const [analyticsGiftCardPurchases, setAnalyticsGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
@@ -211,6 +212,7 @@ export default function App() {
       setMonthVisits([]);
       setAnalyticsVisits([]);
       setOverviewGiftCardPurchases([]);
+      setRedeemableGiftCards([]);
       setAnalyticsGiftCardPurchases([]);
       setReportGiftCardPurchases([]);
     } catch (err) {
@@ -293,12 +295,16 @@ export default function App() {
         setOverviewGiftCardPurchases(overviewGiftCards);
         setClosings(currentUser.role === 'SUPER_ADMIN' ? await salonApi.fetchClosings() : []);
         setGiftCardPurchases(await salonApi.fetchGiftCardPurchases());
+        setRedeemableGiftCards(currentUser.role === 'SUPER_ADMIN'
+          ? await salonApi.fetchGiftCardPurchases({ redeemableOnly: true })
+          : []);
       } else {
         setVisits([]);
         setWeekVisits([]);
         setMonthVisits([]);
         setClosings([]);
         setGiftCardPurchases([]);
+        setRedeemableGiftCards([]);
         setOverviewGiftCardPurchases([]);
       }
       return health.mongodb?.readyState === 1 && s !== null;
@@ -726,6 +732,9 @@ export default function App() {
       const updated = await salonApi.updateVisit(vId, updates);
       if (updated) {
         setVisits(prev => prev.map(item => (item.id === vId ? updated : item)));
+        if (currentUser?.role === 'SUPER_ADMIN') {
+          setRedeemableGiftCards(await salonApi.fetchGiftCardPurchases({ redeemableOnly: true }));
+        }
         setOpenVisitId(null);
         showToast('Client visit completed and recorded.');
       } else {
@@ -793,6 +802,11 @@ export default function App() {
         setGiftCardPurchases(previous => previous.map(item =>
           item.id === purchase.id ? paidGiftCard : item
         ));
+        setRedeemableGiftCards(previous => paidGiftCard.balanceAmount > 0
+          ? previous.some(item => item.id === paidGiftCard.id)
+            ? previous.map(item => item.id === paidGiftCard.id ? paidGiftCard : item)
+            : [paidGiftCard, ...previous]
+          : previous.filter(item => item.id !== paidGiftCard.id));
         if (
           paidGiftCard.paidDate &&
           paidGiftCard.paidDate >= `${today.slice(0, 7)}-01` &&
@@ -3475,6 +3489,64 @@ export default function App() {
                 </div>
               </section>
             </div>
+
+            <section className="bg-white border border-[#D9DFE5] rounded-xl p-6 shadow-xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D9DFE5] pb-3">
+                <div>
+                  <h3 className="font-bold text-base text-[#16202A]">Gift cards pending redemption</h3>
+                  <p className="text-xs text-[#5B6875] mt-1">
+                    Active gift cards with remaining balances, including their codes.
+                  </p>
+                </div>
+                <span className="rounded-full bg-violet-100 px-2.5 py-1 text-xs font-bold text-violet-800">
+                  {redeemableGiftCards.length} remaining
+                </span>
+              </div>
+              {redeemableGiftCards.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-[#D9DFE5] p-5 text-center text-xs text-[#5B6875]">
+                  No gift cards are currently awaiting redemption.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                  {redeemableGiftCards.map(giftCard => (
+                    <article key={giftCard.id} className="rounded-lg border border-[#D9DFE5] bg-[#F8F9FA] p-4 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-sm text-[#16202A]">{giftCard.buyerName}</p>
+                          <p className="text-xs text-[#5B6875]">
+                            {giftCard.buyerPhone || 'No phone provided'}
+                            {giftCard.recipientName ? ` · For ${giftCard.recipientName}` : ''}
+                          </p>
+                        </div>
+                        <span className="text-xs font-semibold text-[#5B6875]">
+                          {locName(giftCard.loc)} · Paid {giftCard.paidDate || 'date unavailable'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#5B6875]">{giftCard.services.join(', ')}</p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#D9DFE5] pt-3">
+                        <div>
+                          <p className="font-mono text-sm font-bold tracking-wide text-[#16202A]">
+                            {giftCard.giftCode || 'Code unavailable'}
+                          </p>
+                          <p className="text-xs text-[#5B6875]">
+                            Remaining {money(giftCard.balanceAmount)} of {money(giftCard.amount)}
+                          </p>
+                        </div>
+                        {giftCard.giftCode && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyGiftCardCode(giftCard.giftCode!)}
+                            className="rounded border border-[#D9DFE5] bg-white px-3 py-2 text-xs font-bold text-[#5B6875] hover:text-[#B3315A] cursor-pointer"
+                          >
+                            Copy code
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
         )}
 
