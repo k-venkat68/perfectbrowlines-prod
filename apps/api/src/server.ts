@@ -65,6 +65,7 @@ interface IGiftCardPurchaseDoc {
   services: string[];
   note: string;
   amount: number;
+  cardFee?: number;
   ts: number;
   status: 'pending_payment' | 'active' | 'redeemed';
   giftCode?: string;
@@ -111,6 +112,7 @@ const GiftCardPurchaseSchema = new mongoose.Schema({
   services: [{ type: String }],
   note: { type: String, default: '' },
   amount: { type: Number, required: true },
+  cardFee: { type: Number, default: 0 },
   ts: { type: Number, default: () => Date.now() },
   status: { type: String, enum: ['pending_payment', 'active', 'redeemed'], default: 'pending_payment', index: true },
   giftCode: { type: String, unique: true, sparse: true, uppercase: true },
@@ -1069,6 +1071,7 @@ app.post('/api/v1/gift-card-purchases/:id/activate', async (req, res) => {
           status: 'active',
           giftCode,
           paymentMethod: req.body.paymentMethod,
+          cardFee: req.body.paymentMethod === 'card' ? CARD_FEE : 0,
           paidDate: getBusinessDateString(new Date(activatedAt)),
           activatedAt,
           activatedBy: session.fullName

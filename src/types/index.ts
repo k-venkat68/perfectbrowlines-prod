@@ -55,6 +55,7 @@ export interface GiftCardPurchaseItem {
   services: string[];
   note: string;
   amount: number;
+  cardFee?: number;
   ts: number;
   status: 'pending_payment' | 'active' | 'redeemed';
   giftCode?: string;

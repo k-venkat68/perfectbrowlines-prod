@@ -153,7 +153,7 @@ export default function App() {
   const [overviewGiftCardPurchases, setOverviewGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
   const [reportGiftCardPurchases, setReportGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
   const [analyticsGiftCardPurchases, setAnalyticsGiftCardPurchases] = useState<GiftCardPurchaseItem[]>([]);
-  const [giftCardPaymentMethods, setGiftCardPaymentMethods] = useState<Record<string, 'cash' | 'card'>>({});
+  const [giftCardPaymentMethods, setGiftCardPaymentMethods] = useState<Record<string, '' | 'cash' | 'card'>>({});
   const [activatingGiftCardId, setActivatingGiftCardId] = useState<string | null>(null);
   const [validatingGiftCardId, setValidatingGiftCardId] = useState<string | null>(null);
   const [serviceAddOpenVisitId, setServiceAddOpenVisitId] = useState<string | null>(null);
@@ -563,12 +563,14 @@ export default function App() {
         !purchase.paymentMethod
       ) return;
       const amount = Number(purchase.amount) || 0;
+      const fee = Number(purchase.cardFee) || 0;
+      cardFees += fee;
       if (purchase.paymentMethod === 'cash') {
         cash += amount;
         cashTotal += amount;
       } else {
-        credit += amount;
-        creditTotal += amount;
+        credit += amount + fee;
+        creditTotal += amount + fee;
       }
     });
 
@@ -773,7 +775,11 @@ export default function App() {
 
   const handleActivateGiftCard = async (purchase: GiftCardPurchaseItem) => {
     if (activatingGiftCardId) return;
-    const paymentMethod = giftCardPaymentMethods[purchase.id] || 'cash';
+    const paymentMethod = giftCardPaymentMethods[purchase.id];
+    if (!paymentMethod) {
+      showToast('Choose cash or card before confirming gift-card payment.');
+      return;
+    }
     setActivatingGiftCardId(purchase.id);
     try {
       const result = await salonApi.activateGiftCardPurchase(purchase.id, paymentMethod);
@@ -2205,7 +2211,8 @@ export default function App() {
               ) : (
                 <div className="space-y-3">
                   {giftCardPurchases.map(purchase => {
-                    const paymentMethod = giftCardPaymentMethods[purchase.id] || 'cash';
+                    const paymentMethod = giftCardPaymentMethods[purchase.id] || '';
+                    const cardFee = paymentMethod === 'card' ? CARD_FEE : 0;
                     const isPending = purchase.status === 'pending_payment';
                     return (
                       <article key={purchase.id} className="rounded-lg border border-[#D9DFE5] bg-[#F8F9FA] p-4 space-y-3">
@@ -2245,17 +2252,22 @@ export default function App() {
                               value={paymentMethod}
                               onChange={event => setGiftCardPaymentMethods(previous => ({
                                 ...previous,
-                                [purchase.id]: event.target.value as 'cash' | 'card'
+                                [purchase.id]: event.target.value as '' | 'cash' | 'card'
                               }))}
                               className="rounded border border-[#D9DFE5] bg-white px-2.5 py-2 text-xs font-semibold"
                             >
+                              <option value="" disabled>Choose payment method</option>
                               <option value="cash">Cash</option>
                               <option value="card">Card</option>
                             </select>
+                            <span className="text-xs text-[#5B6875]">
+                              Amount due: <strong className="text-[#16202A]">{money(purchase.amount + cardFee)}</strong>
+                              {cardFee > 0 && ` (includes ${money(cardFee)} card fee)`}
+                            </span>
                             <button
                               type="button"
                               onClick={() => handleActivateGiftCard(purchase)}
-                              disabled={activatingGiftCardId === purchase.id}
+                              disabled={!paymentMethod || activatingGiftCardId === purchase.id}
                               className="ml-auto rounded bg-[#0E7C7B] px-3 py-2 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
                             >
                               {activatingGiftCardId === purchase.id ? 'Activating...' : 'Confirm payment & activate'}
